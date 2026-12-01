@@ -865,10 +865,15 @@ class ClientAlignmentContractTests(ChatBaseTestCase):
 
         # Original blocker unblocks via POST /users/<id>/unblock/
         self.client.force_authenticate(user=self.lender)
+        self_block = self.client.get(f"/api/v1/users/{self.lender.pk}/block/")
+        self.assertEqual(self_block.status_code, status.HTTP_200_OK)
+        self.assertFalse(self_block.data["blocked_by_other"])
+
         unblock_res = self.client.post(f"/api/v1/users/{self.borrower.pk}/unblock/")
         self.assertEqual(unblock_res.status_code, status.HTTP_200_OK)
         self.assertFalse(unblock_res.data["is_blocked"])
         self.assertFalse(unblock_res.data["blocked_by_me"])
+        self.assertFalse(unblock_res.data["blocked_by_other"])
 
     def test_dispute_conversation_endpoint_returns_client_timeline_and_logs_access(
         self,

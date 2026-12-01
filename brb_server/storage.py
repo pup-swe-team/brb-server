@@ -44,6 +44,22 @@ class AutoMediaCloudinaryStorage(MediaCloudinaryStorage):
         }
     )
 
+    def get_available_name(self, name, max_length=None):
+        normalized = (name or "").replace("\\", "/")
+        if max_length is None:
+            return normalized
+        directory, filename = (
+            normalized.rsplit("/", 1) if "/" in normalized else ("", normalized)
+        )
+        stem, ext = os.path.splitext(filename)
+        prefix = self._normalize_path(self._get_prefix().lstrip("/"))
+        reserve = max(16, len(prefix) + 14)
+        dir_len = len(directory) + (1 if directory else 0)
+        max_stem_len = max(8, max_length - dir_len - len(ext) - reserve)
+        trimmed_filename = f"{stem[:max_stem_len]}{ext}"
+        candidate = f"{directory}/{trimmed_filename}" if directory else trimmed_filename
+        return candidate[:max_length]
+
     def _get_resource_type(self, name: str) -> str:
         ext = os.path.splitext((name or "").strip())[1].lower()
         if ext in self.VIDEO_EXTENSIONS:
@@ -53,7 +69,13 @@ class AutoMediaCloudinaryStorage(MediaCloudinaryStorage):
         return RESOURCE_TYPES["IMAGE"]
 
     def _save(self, name, content):
+        content_type = (getattr(content, "content_type", "") or "").lower()
         name = self._normalise_name(name)
+        ext = os.path.splitext((name or "").strip())[1].lower()
+        if not ext and content_type.startswith("video/"):
+            name = f"{name}.mp4"
+        elif not ext and content_type == "application/pdf":
+            name = f"{name}.pdf"
         name = self._prepend_prefix(name)
         content = UploadedFile(content, name)
         response = self._upload(name, content)

@@ -896,7 +896,7 @@ def override_order_status(
 
     if normalized_status in CALENDAR_BLOCKING_ORDER_STATUSES:
         block_dates_for_order(order)
-    elif normalized_status in CALENDAR_RELEASING_ORDER_STATUSES:
+    elif target_order_status_name in CALENDAR_RELEASING_ORDER_STATUSES:
         release_dates_for_order(order)
 
     _notify_both_parties(order, NOTIFICATION_TYPE_REPORT_UPDATES)

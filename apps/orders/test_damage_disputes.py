@@ -504,6 +504,31 @@ class DamageReportAndDisputeTests(APITestCase):
 
         self.client.force_authenticate(user=self.lender)
 
+        # 0. Wrong return_code with valid photo+video -> 400, order stays active, failed attempt logged
+        wrong_code_res = self.client.post(
+            url,
+            {
+                "description": "Screen scratched",
+                "return_code": "000000",
+                "evidence": [
+                    SimpleUploadedFile(
+                        "p0.jpg", b"photo-bytes", content_type="image/jpeg"
+                    ),
+                    SimpleUploadedFile(
+                        "v0.mp4", b"video-bytes", content_type="video/mp4"
+                    ),
+                ],
+            },
+            format="multipart",
+        )
+        self.assertEqual(wrong_code_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.order.refresh_from_db()
+        return_code.refresh_from_db()
+        self.assertEqual(self.order.status.name, "active")
+        self.assertEqual(return_code.auth_status.name, CODE_STATUS_ACTIVE)
+        self.assertEqual(Dispute.objects.filter(order=self.order).count(), 0)
+        self.assertEqual(return_code.attempts.filter(was_successful=False).count(), 1)
+
         # 1. Missing video while providing return_code -> 400 and order stays active + code stays active
         only_photo = SimpleUploadedFile(
             "only_photo.jpg", b"photo-bytes", content_type="image/jpeg"
@@ -608,6 +633,26 @@ class DamageReportAndDisputeTests(APITestCase):
         self.assertEqual(
             storage._get_resource_type("media/listing_photos/legacy_id"), "image"
         )
+        long_android_name = f"dispute_evidences/{'a' * 120}.mp4"
+        safe_name = storage.get_available_name(long_android_name, max_length=100)
+        self.assertTrue(safe_name.endswith(".mp4"))
+        self.assertLessEqual(len(safe_name), 85)
+        self.assertEqual(storage._get_resource_type(safe_name), "video")
+
+        with patch("cloudinary.uploader.upload") as mock_upload:
+            mock_upload.return_value = {
+                "public_id": "media/dispute_evidences/clip",
+                "format": "mp4",
+                "resource_type": "video",
+            }
+            saved_name = storage._save(
+                "dispute_evidences/clip_no_ext",
+                SimpleUploadedFile(
+                    "clip_no_ext", b"video-data", content_type="video/mp4"
+                ),
+            )
+            self.assertEqual(saved_name, "media/dispute_evidences/clip.mp4")
+            self.assertEqual(mock_upload.call_args.kwargs["resource_type"], "video")
 
         with patch("cloudinary.uploader.upload") as mock_upload:
             mock_upload.return_value = {

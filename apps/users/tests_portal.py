@@ -1695,6 +1695,14 @@ class AdminPortalOrdersOverrideTests(TestCase):
         self.assertContains(review_queue, "Digital Multimeter")
 
         # BE-BUG-5003: Overriding a stuck order -> unresolved puts it in the Unresolved Cases tab
+        from apps.listings.models import BlockedDateRange
+
+        BlockedDateRange.objects.get_or_create(
+            listing=self.order.listing,
+            order=self.order,
+            start_date=self.order.start_date,
+            end_date=self.order.end_date,
+        )
         unres_res = self.client.post(
             reverse("portal-order-override", args=[self.order.pk]),
             {
@@ -1705,6 +1713,7 @@ class AdminPortalOrdersOverrideTests(TestCase):
         self.assertEqual(unres_res.status_code, 302)
         case.refresh_from_db()
         self.assertEqual(case.status.name, "unresolved")
+        self.assertFalse(BlockedDateRange.objects.filter(order=self.order).exists())
         self.assertTrue(
             OrderStatusOverride.objects.filter(
                 order=self.order, new_status="unresolved"
@@ -1718,20 +1727,35 @@ class AdminPortalOrdersOverrideTests(TestCase):
         self.assertContains(unresolved_queue, "Digital Multimeter")
 
     def test_portal_pages_do_not_expose_internal_ticket_or_sprint_ids(self) -> None:
-        """BE-BUG-5006: Admin Portal UI omits internal CP-xxx, FRxx, and Sprint tags."""
+        """BE-BUG-5006: Admin Portal and Django Admin UI omit internal CP-xxx, TC-xxx, FR14, and Sprint tags."""
+        self.admin.is_superuser = True
+        self.admin.save(update_fields=["is_superuser"])
         self.client.force_login(self.admin)
         urls = [
             reverse("portal-dashboard"),
+            reverse("portal-verification-queue"),
+            reverse("portal-listing-categories"),
+            reverse("portal-pickup-locations"),
+            reverse("portal-listings-reviews"),
             reverse("portal-users"),
             reverse("portal-reports-queue"),
             reverse("portal-review-queues"),
+            reverse("portal-orders"),
             reverse("portal-order-detail", args=[self.order.pk]),
+            reverse("portal-unreturned-cases"),
+            reverse("portal-disputes-queue"),
             reverse("portal-system-parameters"),
             reverse("portal-audit-log"),
+            "/admin/",
+            "/admin/users/user/",
+            "/admin/chat/conversation/",
+            "/admin/listings/pickuplocation/",
+            "/admin/orders/order/",
+            "/admin/codes/authcode/",
         ]
         for url in urls:
             res = self.client.get(url)
-            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.status_code, 200, msg=f"Unexpected status on {url}")
             html = res.content.decode()
-            for marker in ("CP-", "FR14", "Sprint 1", "Sprint 2", "Sprint 5"):
+            for marker in ("CP-", "TC-", "FR14", "Sprint 1", "Sprint 2", "Sprint 5"):
                 self.assertNotIn(marker, html, msg=f"{marker} leaked in {url}")

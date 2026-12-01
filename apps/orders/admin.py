@@ -90,6 +90,13 @@ class OrderAdmin(admin.ModelAdmin):
                 order=obj,
                 normalized_status=new_status_name,
             )
+        elif not change and obj.status_id:
+            from .services import _sync_order_unreturned_case
+
+            _sync_order_unreturned_case(
+                order=obj,
+                normalized_status=obj.status.name,
+            )
 
 
 @admin.register(OrderStatusOverride)

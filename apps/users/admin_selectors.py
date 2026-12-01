@@ -54,6 +54,9 @@ def _flagged_users_pending_review_count() -> int:
 
 def get_portal_nav_counts() -> dict[str, int]:
     """Consistent sidebar badge counts shared across all CoPUPAdmin portal views."""
+    from apps.orders.services import sync_moderated_unreturned_cases
+
+    sync_moderated_unreturned_cases()
     pending_verifications = IdentityDocument.objects.filter(
         status__name=IDENTITY_DOCUMENT_STATUS_PENDING
     ).count()
@@ -78,6 +81,9 @@ def get_portal_nav_counts() -> dict[str, int]:
 
 def get_admin_dashboard_metrics(*, now: datetime | None = None) -> dict[str, Any]:
     """Aggregate platform-wide operational metrics for the Admin dashboard (CP-1107)."""
+    from apps.orders.services import sync_moderated_unreturned_cases
+
+    sync_moderated_unreturned_cases()
     current_time = now or timezone.now()
     month_start = current_time.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     week_start = current_time - timedelta(days=7)

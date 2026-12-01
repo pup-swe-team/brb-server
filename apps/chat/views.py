@@ -393,6 +393,7 @@ class UserBlockActionView(APIView):
                     "is_blocked": False,
                     "blocked_by_me": False,
                     "is_blocked_by_me": False,
+                    "blocked_by_other": False,
                     "blocked_by_id": None,
                 },
                 status=status.HTTP_200_OK,
@@ -466,6 +467,7 @@ class UserUnblockActionView(APIView):
                 "is_blocked": remaining_blocks,
                 "blocked_by_me": False,
                 "is_blocked_by_me": False,
+                "blocked_by_other": remaining_blocks,
             },
             status=status.HTTP_200_OK,
         )
