@@ -33,7 +33,11 @@ from django.views.decorators.http import require_POST
 
 from apps.audit.services import log_admin_document_access
 from apps.listings.models import Listing, ListingCategory, ListingStatus, PickupLocation
-from apps.orders.constants import ALL_ORDER_STATUSES
+from apps.orders.constants import (
+    ADMIN_OVERRIDE_TARGET_STATUSES,
+    ALL_ORDER_STATUSES,
+    UNRETURNED_CASE_STATUS_UNRESOLVED,
+)
 from apps.orders.models import Dispute, Order, UnreturnedCase
 from apps.orders.selectors import (
     get_dispute_dossier,
@@ -48,6 +52,7 @@ from apps.orders.services import (
     escalate_unreturned_case,
     override_order_status,
     resolve_dispute,
+    sync_moderated_unreturned_cases,
 )
 from apps.reports.models import (
     ListingReport,
@@ -1304,9 +1309,7 @@ def reports_queue(request):
                     ),
                     "target_display": u.full_name or u.email,
                     "target_meta": f"User ID #{u.pk} · {u.get_account_status_display()}",
-                    "category": (
-                        "Auto-Flagged (CP-902)" if u.is_flagged else "Pending Review"
-                    ),
+                    "category": ("Auto-Flagged" if u.is_flagged else "Pending Review"),
                     "description": (
                         f"Account flagged for administrative review on {u.flagged_at.strftime('%b. %d, %Y') if u.flagged_at else 'recently'}. Action required."
                     ),
@@ -1651,6 +1654,7 @@ def consolidated_review_queues(request):
     reports_list.sort(key=lambda x: x["created_at"], reverse=True)
 
     # Unreturned cases
+    sync_moderated_unreturned_cases()
     unreturned_cases = (
         UnreturnedCase.objects.select_related(
             "order__listing",
@@ -1881,12 +1885,24 @@ def order_detail(request, pk: int):
     overrides = list(
         order.status_overrides.select_related("admin").order_by("-overridden_at", "-id")
     )
+    unreturned_case = (
+        UnreturnedCase.objects.select_related("status").filter(order=order).first()
+    )
+    selected_override_status = (
+        UNRETURNED_CASE_STATUS_UNRESOLVED
+        if unreturned_case
+        and unreturned_case.status_id
+        and unreturned_case.status.name == UNRETURNED_CASE_STATUS_UNRESOLVED
+        else order.status.name
+    )
     context = {
         "page_title": f"Order #{order.pk}",
         "active_nav": "orders",
         "order": order,
         "overrides": overrides,
-        "all_statuses": ALL_ORDER_STATUSES,
+        "unreturned_case": unreturned_case,
+        "selected_override_status": selected_override_status,
+        "all_statuses": ADMIN_OVERRIDE_TARGET_STATUSES,
         **get_portal_nav_counts(),
     }
     return render(request, "admin_portal/order_detail.html", context)

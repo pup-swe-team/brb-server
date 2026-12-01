@@ -5,7 +5,10 @@ from __future__ import annotations
 from django.utils import timezone
 from rest_framework import serializers
 
-from .constants import ALL_ORDER_STATUSES, CLOSING_UNRETURNED_CASE_STATUSES
+from .constants import (
+    ADMIN_OVERRIDE_TARGET_STATUSES,
+    CLOSING_UNRETURNED_CASE_STATUSES,
+)
 from .models import (
     Dispute,
     DisputeEvidence,
@@ -379,12 +382,12 @@ class OrderStatusOverrideInputSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"new_status": "A target order status is required."}
             )
-        if target not in ALL_ORDER_STATUSES:
+        if target not in ADMIN_OVERRIDE_TARGET_STATUSES:
             raise serializers.ValidationError(
                 {
                     "new_status": (
                         f"Invalid order status '{target}'. Must be one of: "
-                        f"{', '.join(ALL_ORDER_STATUSES)}."
+                        f"{', '.join(ADMIN_OVERRIDE_TARGET_STATUSES)}."
                     )
                 }
             )

@@ -70,7 +70,7 @@ CONFIG_METADATA: dict[str, dict] = {
     BORROWING_LIMIT: {
         "label": "Borrowing Limit",
         "category": "Borrowing & Lending",
-        "description": "Maximum number of items a borrower may hold simultaneously (CP-501).",
+        "description": "Maximum number of items a borrower may hold simultaneously.",
         "type": "integer",
         "default": DEFAULT_BORROWING_LIMIT,
         "min": 1,
@@ -79,7 +79,7 @@ CONFIG_METADATA: dict[str, dict] = {
     LENDING_LIMIT: {
         "label": "Lending Limit",
         "category": "Borrowing & Lending",
-        "description": "Maximum number of listings a lender may have active concurrently (CP-1104).",
+        "description": "Maximum number of listings a lender may have active concurrently.",
         "type": "integer",
         "default": DEFAULT_LENDING_LIMIT,
         "min": 1,
@@ -88,7 +88,7 @@ CONFIG_METADATA: dict[str, dict] = {
     REQUEST_EXPIRY_HOURS: {
         "label": "Request Expiry (Hours)",
         "category": "Requests & Orders",
-        "description": "How long a borrow request remains valid before expiring (CP-501, CP-801).",
+        "description": "How long a borrow request remains valid before expiring.",
         "type": "integer",
         "default": DEFAULT_REQUEST_EXPIRY_HOURS,
         "min": 1,
@@ -97,7 +97,7 @@ CONFIG_METADATA: dict[str, dict] = {
     AUTH_CODE_EXPIRY_HOURS: {
         "label": "Code Expiry (Hours)",
         "category": "Code Verification Rules",
-        "description": "Hours a handover or return authentication code stays valid (CP-504, CP-505).",
+        "description": "Hours a handover or return authentication code stays valid.",
         "type": "integer",
         "default": DEFAULT_AUTH_CODE_EXPIRY_HOURS,
         "min": 1,
@@ -106,7 +106,7 @@ CONFIG_METADATA: dict[str, dict] = {
     AUTH_CODE_LOCKOUT_THRESHOLD: {
         "label": "Code Lockout Threshold",
         "category": "Code Verification Rules",
-        "description": "Consecutive failed code entries before verification locks (CP-504, CP-505).",
+        "description": "Consecutive failed code entries before verification locks.",
         "type": "integer",
         "default": DEFAULT_AUTH_CODE_LOCKOUT_THRESHOLD,
         "min": 1,
@@ -115,7 +115,7 @@ CONFIG_METADATA: dict[str, dict] = {
     AUTH_CODE_LOCKOUT_MINUTES: {
         "label": "Code Lockout Duration (Minutes)",
         "category": "Code Verification Rules",
-        "description": "Minutes code verification stays locked after repeated failures (CP-504, CP-505).",
+        "description": "Minutes code verification stays locked after repeated failures.",
         "type": "integer",
         "default": DEFAULT_AUTH_CODE_LOCKOUT_MINUTES,
         "min": 1,
@@ -124,7 +124,7 @@ CONFIG_METADATA: dict[str, dict] = {
     REVIEW_WINDOW_DAYS: {
         "label": "Review Window (Days)",
         "category": "Reviews",
-        "description": "Days after order completion within which a review may be submitted (CP-601, CP-605).",
+        "description": "Days after order completion within which a review may be submitted.",
         "type": "integer",
         "default": DEFAULT_REVIEW_WINDOW_DAYS,
         "min": 1,
@@ -133,7 +133,7 @@ CONFIG_METADATA: dict[str, dict] = {
     LOGIN_LOCKOUT_THRESHOLD: {
         "label": "Login Lockout Threshold",
         "category": "Security & Accounts",
-        "description": "Failed login attempts before the account is locked out (CP-103).",
+        "description": "Failed login attempts before the account is locked out.",
         "type": "integer",
         "default": DEFAULT_LOGIN_LOCKOUT_THRESHOLD,
         "min": 1,
@@ -142,7 +142,7 @@ CONFIG_METADATA: dict[str, dict] = {
     LOGIN_LOCKOUT_MINUTES: {
         "label": "Login Lockout Duration (Minutes)",
         "category": "Security & Accounts",
-        "description": "How long the account lockout lasts in minutes (CP-103).",
+        "description": "How long the account lockout lasts in minutes.",
         "type": "integer",
         "default": DEFAULT_LOGIN_LOCKOUT_MINUTES,
         "min": 1,
@@ -151,7 +151,7 @@ CONFIG_METADATA: dict[str, dict] = {
     EMAIL_VERIFICATION_EXPIRY_DAYS: {
         "label": "Email Verification Expiry (Days)",
         "category": "Security & Accounts",
-        "description": "Days an account may stay unverified before it is removed (CP-102).",
+        "description": "Days an account may stay unverified before it is removed.",
         "type": "integer",
         "default": DEFAULT_EMAIL_VERIFICATION_EXPIRY_DAYS,
         "min": 1,
@@ -160,7 +160,7 @@ CONFIG_METADATA: dict[str, dict] = {
     PASSWORD_RESET_EXPIRY_MINUTES: {
         "label": "Password Reset Expiry (Minutes)",
         "category": "Security & Accounts",
-        "description": "Minutes a password-reset link stays valid (CP-104).",
+        "description": "Minutes a password-reset link stays valid.",
         "type": "integer",
         "default": DEFAULT_PASSWORD_RESET_EXPIRY_MINUTES,
         "min": 5,
@@ -169,7 +169,7 @@ CONFIG_METADATA: dict[str, dict] = {
     UNRETURNED_ESCALATION_DAYS: {
         "label": "Unreturned Escalation (Days)",
         "category": "Requests & Orders",
-        "description": "Days an order may stay Overdue before escalating to Unreturned (CP-506).",
+        "description": "Days an order may stay Overdue before escalating to Unreturned.",
         "type": "integer",
         "default": DEFAULT_UNRETURNED_ESCALATION_DAYS,
         "min": 1,
@@ -178,7 +178,7 @@ CONFIG_METADATA: dict[str, dict] = {
     AUTO_FLAG_REPORT_THRESHOLD: {
         "label": "Auto-Flag Report Threshold",
         "category": "Reports & Moderation",
-        "description": "Number of reports in a rolling window that triggers auto-flagging (CP-902).",
+        "description": "Number of reports in a rolling window that triggers auto-flagging.",
         "type": "integer",
         "default": DEFAULT_AUTO_FLAG_REPORT_THRESHOLD,
         "min": 1,
@@ -187,7 +187,7 @@ CONFIG_METADATA: dict[str, dict] = {
     AUTO_FLAG_WINDOW_DAYS: {
         "label": "Auto-Flag Window (Days)",
         "category": "Reports & Moderation",
-        "description": "Rolling window in days for counting repeated reports against a user (CP-902).",
+        "description": "Rolling window in days for counting repeated reports against a user.",
         "type": "integer",
         "default": DEFAULT_AUTO_FLAG_WINDOW_DAYS,
         "min": 1,

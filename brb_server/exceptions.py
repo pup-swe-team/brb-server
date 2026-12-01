@@ -18,6 +18,10 @@ def api_exception_handler(exc, context):
         if isinstance(codes, str) and codes:
             response.data["code"] = codes
         elif isinstance(response.data, dict):
+            extra_payload = getattr(exc, "extra_data", None)
+            if isinstance(extra_payload, dict):
+                response.data.update(extra_payload)
+
             if "code" not in response.data:
                 if isinstance(codes, dict):
                     first_key = next(iter(codes), None)

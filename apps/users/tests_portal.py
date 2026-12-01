@@ -1661,3 +1661,77 @@ class AdminPortalOrdersOverrideTests(TestCase):
         self.assertEqual(override.new_status, "completed")
         self.assertIn("physical return", override.reason)
         self.assertTrue(AdminAccessLog.objects.filter(admin=self.admin).exists())
+
+    def test_order_override_to_unreturned_and_unresolved_links_queues(self) -> None:
+        """BE-BUG-5003 & BE-BUG-5004: Overriding orders to unreturned or unresolved links UnreturnedCase queues."""
+        from apps.orders.models import OrderStatusOverride, UnreturnedCase
+
+        self.client.force_login(self.admin)
+
+        # BE-BUG-5004: Overriding Active/Confirmed -> unreturned opens an UnreturnedCase
+        unret_res = self.client.post(
+            reverse("portal-order-override", args=[self.order.pk]),
+            {
+                "new_status": "unreturned",
+                "reason": "Borrower stopped responding past due window.",
+            },
+        )
+        self.assertEqual(unret_res.status_code, 302)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status.name, "unreturned")
+        case = UnreturnedCase.objects.get(order=self.order)
+        self.assertEqual(case.status.name, "open")
+
+        open_queue = self.client.get(
+            reverse("portal-unreturned-cases") + "?status=open"
+        )
+        self.assertEqual(open_queue.status_code, 200)
+        self.assertContains(open_queue, "Digital Multimeter")
+
+        review_queue = self.client.get(
+            reverse("portal-review-queues") + "?tab=unreturned"
+        )
+        self.assertEqual(review_queue.status_code, 200)
+        self.assertContains(review_queue, "Digital Multimeter")
+
+        # BE-BUG-5003: Overriding a stuck order -> unresolved puts it in the Unresolved Cases tab
+        unres_res = self.client.post(
+            reverse("portal-order-override", args=[self.order.pk]),
+            {
+                "new_status": "unresolved",
+                "reason": "Stuck order closed unresolved by administrator.",
+            },
+        )
+        self.assertEqual(unres_res.status_code, 302)
+        case.refresh_from_db()
+        self.assertEqual(case.status.name, "unresolved")
+        self.assertTrue(
+            OrderStatusOverride.objects.filter(
+                order=self.order, new_status="unresolved"
+            ).exists()
+        )
+
+        unresolved_queue = self.client.get(
+            reverse("portal-unreturned-cases") + "?status=unresolved"
+        )
+        self.assertEqual(unresolved_queue.status_code, 200)
+        self.assertContains(unresolved_queue, "Digital Multimeter")
+
+    def test_portal_pages_do_not_expose_internal_ticket_or_sprint_ids(self) -> None:
+        """BE-BUG-5006: Admin Portal UI omits internal CP-xxx, FRxx, and Sprint tags."""
+        self.client.force_login(self.admin)
+        urls = [
+            reverse("portal-dashboard"),
+            reverse("portal-users"),
+            reverse("portal-reports-queue"),
+            reverse("portal-review-queues"),
+            reverse("portal-order-detail", args=[self.order.pk]),
+            reverse("portal-system-parameters"),
+            reverse("portal-audit-log"),
+        ]
+        for url in urls:
+            res = self.client.get(url)
+            self.assertEqual(res.status_code, 200)
+            html = res.content.decode()
+            for marker in ("CP-", "FR14", "Sprint 1", "Sprint 2", "Sprint 5"):
+                self.assertNotIn(marker, html, msg=f"{marker} leaked in {url}")

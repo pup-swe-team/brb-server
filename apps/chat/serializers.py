@@ -187,6 +187,7 @@ class ConversationSerializer(serializers.ModelSerializer):
     blocked_by_id = serializers.SerializerMethodField()
     is_blocked_by_me = serializers.SerializerMethodField()
     blocked_by_me = serializers.SerializerMethodField()
+    blocked_by_other = serializers.SerializerMethodField()
     can_block = serializers.SerializerMethodField()
     block_disabled_reason = serializers.SerializerMethodField()
     is_retained = serializers.SerializerMethodField()
@@ -213,6 +214,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             "blocked_by_id",
             "is_blocked_by_me",
             "blocked_by_me",
+            "blocked_by_other",
             "can_block",
             "block_disabled_reason",
             "is_retained",
@@ -233,6 +235,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             blocked = obj.is_blocked or bool(blocks)
             blocked_by_id = obj.blocked_by_id
             is_blocked_by_me = False
+            is_blocked_by_other = False
             if user is not None:
                 if any(b.blocker_id == user.pk for b in blocks):
                     is_blocked_by_me = True
@@ -241,6 +244,9 @@ class ConversationSerializer(serializers.ModelSerializer):
                     blocked_by_id = blocks[0].blocker_id
                 elif blocked_by_id == user.pk:
                     is_blocked_by_me = True
+                is_blocked_by_other = any(b.blocker_id != user.pk for b in blocks) or (
+                    blocked and not is_blocked_by_me
+                )
             elif blocks and blocked_by_id is None:
                 blocked_by_id = blocks[0].blocker_id
 
@@ -258,6 +264,7 @@ class ConversationSerializer(serializers.ModelSerializer):
                 "is_blocked": blocked,
                 "blocked_by_id": blocked_by_id,
                 "is_blocked_by_me": is_blocked_by_me,
+                "is_blocked_by_other": is_blocked_by_other,
                 "can_block": can_block,
                 "block_disabled_reason": block_disabled_reason,
             }
@@ -354,6 +361,9 @@ class ConversationSerializer(serializers.ModelSerializer):
 
     def get_blocked_by_me(self, obj: Conversation) -> bool:
         return self._block_state(obj)["is_blocked_by_me"]
+
+    def get_blocked_by_other(self, obj: Conversation) -> bool:
+        return self._block_state(obj)["is_blocked_by_other"]
 
     def get_can_block(self, obj: Conversation) -> bool:
         return self._block_state(obj)["can_block"]

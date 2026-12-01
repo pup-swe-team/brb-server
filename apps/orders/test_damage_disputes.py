@@ -490,3 +490,171 @@ class DamageReportAndDisputeTests(APITestCase):
         self.assertEqual(body["case"]["evidence"][0]["media_type"], "photo")
         self.assertIn("price_per_day", body["listing"])
         self.assertIn("pickup_location", body["order"])
+
+    def test_atomic_damage_report_with_return_code_and_rollback_on_storage_error(self):
+        """BE-BUG-5005: Submitting return code + damage evidence is atomic and never strands order as Disputed."""
+        from unittest.mock import patch
+
+        from apps.codes.constants import CODE_STATUS_ACTIVE, CODE_STATUS_USED
+        from apps.codes.models import AuthCode
+        from apps.codes.services import generate_return_code
+
+        return_code = generate_return_code(order_id=self.order.pk, actor=self.borrower)
+        url = reverse("order-damage-report", kwargs={"order_id": self.order.pk})
+
+        self.client.force_authenticate(user=self.lender)
+
+        # 1. Missing video while providing return_code -> 400 and order stays active + code stays active
+        only_photo = SimpleUploadedFile(
+            "only_photo.jpg", b"photo-bytes", content_type="image/jpeg"
+        )
+        missing_video_res = self.client.post(
+            url,
+            {
+                "description": "Screen scratched",
+                "return_code": return_code.code_value,
+                "evidence": [only_photo],
+            },
+            format="multipart",
+        )
+        self.assertEqual(missing_video_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.order.refresh_from_db()
+        return_code.refresh_from_db()
+        self.assertEqual(self.order.status.name, "active")
+        self.assertEqual(return_code.auth_status.name, CODE_STATUS_ACTIVE)
+        self.assertEqual(Dispute.objects.filter(order=self.order).count(), 0)
+
+        # 2. Simulated upload/storage error -> transaction rolls back completely (0 disputes, code still active)
+        photo_ok = SimpleUploadedFile(
+            "damage_1.jpg", b"photo-bytes", content_type="image/jpeg"
+        )
+        video_ok = SimpleUploadedFile(
+            "damage_1.mp4", b"video-bytes", content_type="video/mp4"
+        )
+        with (
+            patch(
+                "apps.codes.services.DisputeEvidence.objects.create",
+                side_effect=RuntimeError("Simulated Cloudinary error"),
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            self.client.post(
+                url,
+                {
+                    "description": "Screen scratched",
+                    "return_code": return_code.code_value,
+                    "evidence": [photo_ok, video_ok],
+                },
+                format="multipart",
+            )
+        self.order.refresh_from_db()
+        return_code.refresh_from_db()
+        self.assertEqual(self.order.status.name, "active")
+        self.assertEqual(return_code.auth_status.name, CODE_STATUS_ACTIVE)
+        self.assertEqual(Dispute.objects.filter(order=self.order).count(), 0)
+
+        # 3. Valid return_code + photo + video -> commits code as used, order as disputed, and both evidences
+        photo_valid = SimpleUploadedFile(
+            "damage_2.jpg", b"photo-bytes", content_type="image/jpeg"
+        )
+        video_valid = SimpleUploadedFile(
+            "damage_2.mp4", b"video-bytes", content_type="video/mp4"
+        )
+        ok_res = self.client.post(
+            url,
+            {
+                "description": "Screen scratched on return",
+                "return_code": return_code.code_value,
+                "evidence": [photo_valid, video_valid],
+            },
+            format="multipart",
+        )
+        self.assertEqual(ok_res.status_code, status.HTTP_201_CREATED)
+        self.order.refresh_from_db()
+        return_code.refresh_from_db()
+        self.assertEqual(self.order.status.name, "disputed")
+        self.assertEqual(return_code.auth_status.name, CODE_STATUS_USED)
+        dispute = Dispute.objects.get(order=self.order)
+        self.assertEqual(dispute.description, "Screen scratched on return")
+        self.assertEqual(dispute.evidences.count(), 2)
+        self.assertEqual(
+            AuthCode.objects.filter(
+                pk=return_code.pk, auth_status__name=CODE_STATUS_USED
+            ).count(),
+            1,
+        )
+
+    def test_auto_media_cloudinary_storage_routes_video_raw_and_image(self):
+        """BE-BUG-5005: AutoMediaCloudinaryStorage selects proper resource_type for videos and PDFs."""
+        from unittest.mock import patch
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from brb_server.storage import AutoMediaCloudinaryStorage
+
+        storage = AutoMediaCloudinaryStorage()
+        self.assertEqual(
+            storage._get_resource_type("dispute_evidences/clip.mp4"), "video"
+        )
+        self.assertEqual(
+            storage._get_resource_type("dispute_evidences/clip.MOV"), "video"
+        )
+        self.assertEqual(
+            storage._get_resource_type("dispute_evidences/report.pdf"), "raw"
+        )
+        self.assertEqual(
+            storage._get_resource_type("dispute_evidences/photo.jpg"), "image"
+        )
+        self.assertEqual(
+            storage._get_resource_type("media/listing_photos/legacy_id"), "image"
+        )
+
+        with patch("cloudinary.uploader.upload") as mock_upload:
+            mock_upload.return_value = {
+                "public_id": "media/dispute_evidences/clip",
+                "format": "mp4",
+                "resource_type": "video",
+            }
+            saved_name = storage._save(
+                "dispute_evidences/clip.mp4",
+                SimpleUploadedFile("clip.mp4", b"video-data", content_type="video/mp4"),
+            )
+            self.assertEqual(saved_name, "media/dispute_evidences/clip.mp4")
+            self.assertEqual(mock_upload.call_args.kwargs["resource_type"], "video")
+
+        with patch("cloudinary.uploader.destroy") as mock_destroy:
+            mock_destroy.return_value = {"result": "ok"}
+            self.assertTrue(storage.delete("media/dispute_evidences/clip.mp4"))
+            mock_destroy.assert_called_once_with(
+                "media/dispute_evidences/clip",
+                invalidate=True,
+                resource_type="video",
+            )
+
+    def test_lender_orders_and_dashboard_include_returned_disputed_and_expired(self):
+        """FE-BUG-5006: GET /orders/?role=lender and lender dashboard return returned, disputed, and expired orders."""
+        for idx, st_name in enumerate(("returned", "disputed", "expired"), start=1):
+            st, _ = OrderStatus.objects.get_or_create(name=st_name)
+            Order.objects.create(
+                listing=self.listing,
+                borrower=self.borrower,
+                start_date=self.today + timedelta(days=idx * 3),
+                end_date=self.today + timedelta(days=idx * 3 + 1),
+                status=st,
+            )
+
+        self.client.force_authenticate(user=self.lender)
+        orders_res = self.client.get("/api/v1/orders/?role=lender")
+        self.assertEqual(orders_res.status_code, status.HTTP_200_OK)
+        payload = (
+            orders_res.data.get("results", [])
+            if isinstance(orders_res.data, dict)
+            else orders_res.data
+        )
+        returned_statuses = {row["status"] for row in payload}
+        self.assertTrue({"returned", "disputed", "expired"}.issubset(returned_statuses))
+
+        dash_res = self.client.get("/api/v1/users/me/lender-dashboard/")
+        self.assertEqual(dash_res.status_code, status.HTTP_200_OK)
+        past_statuses = {row["status"] for row in dash_res.data["past_orders"]}
+        self.assertTrue({"returned", "disputed", "expired"}.issubset(past_statuses))

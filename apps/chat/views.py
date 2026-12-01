@@ -418,11 +418,16 @@ class UserBlockActionView(APIView):
                 blocked_by_id = conv_with_blocker.blocked_by_id
                 blocked_by_me = blocked_by_id == request.user.pk
 
+        blocked_by_other = any(b.blocker_id != request.user.pk for b in blocks) or (
+            is_blocked and not blocked_by_me
+        )
+
         return Response(
             {
                 "is_blocked": is_blocked,
                 "blocked_by_me": blocked_by_me,
                 "is_blocked_by_me": blocked_by_me,
+                "blocked_by_other": blocked_by_other,
                 "blocked_by_id": blocked_by_id,
             },
             status=status.HTTP_200_OK,

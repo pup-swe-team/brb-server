@@ -30,7 +30,16 @@ def _extract_uploaded_evidence_files(request: Request) -> list:
     if not hasattr(request, "FILES") or not request.FILES:
         return []
     files = []
-    for key in ("evidence", "evidences", "evidence[]", "files", "photos"):
+    for key in (
+        "evidence",
+        "evidences",
+        "evidence[]",
+        "files",
+        "file",
+        "photos",
+        "photo",
+        "video",
+    ):
         if key in request.FILES:
             files.extend(request.FILES.getlist(key))
     return files

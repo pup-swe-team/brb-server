@@ -92,7 +92,7 @@ class PickupLocationAdmin(admin.ModelAdmin):
     list_filter = ("deleted_at",)
     actions = ("soft_delete_selected",)
 
-    @admin.action(description="Soft-delete selected pickup locations (CP-1105)")
+    @admin.action(description="Soft-delete selected pickup locations")
     def soft_delete_selected(self, request, queryset) -> None:
         """Same semantics as DELETE /api/v1/pickup-locations/<id>/: stamp deleted_at."""
         count = queryset.filter(deleted_at__isnull=True).update(

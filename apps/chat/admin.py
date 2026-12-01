@@ -52,7 +52,7 @@ class ConversationAdmin(admin.ModelAdmin):
     )
     inlines = (MessageInline,)
 
-    @admin.display(boolean=True, description="Retained (CP-703)")
+    @admin.display(boolean=True, description="Retained")
     def retained_for_review(self, obj: Conversation) -> bool:
         return is_conversation_retained(obj)
 

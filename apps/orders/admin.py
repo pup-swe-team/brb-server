@@ -63,6 +63,34 @@ class OrderAdmin(admin.ModelAdmin):
     search_fields = ("listing__title", "borrower__email", "borrower__full_name")
     inlines = (OrderStatusOverrideInline,)
 
+    def save_model(self, request, obj, form, change) -> None:
+        previous_status_name = None
+        if change and "status" in getattr(form, "changed_data", ()):
+            previous_status_name = (
+                Order.objects.filter(pk=obj.pk)
+                .values_list("status__name", flat=True)
+                .first()
+            )
+
+        super().save_model(request, obj, form, change)
+
+        if change and "status" in getattr(form, "changed_data", ()):
+            from .services import _sync_order_unreturned_case
+
+            new_status_name = obj.status.name if obj.status_id else ""
+            if previous_status_name and previous_status_name != new_status_name:
+                OrderStatusOverride.objects.create(
+                    order=obj,
+                    admin=request.user,
+                    previous_status=previous_status_name,
+                    new_status=new_status_name,
+                    reason="Updated via Django Admin order editor.",
+                )
+            _sync_order_unreturned_case(
+                order=obj,
+                normalized_status=new_status_name,
+            )
+
 
 @admin.register(OrderStatusOverride)
 class OrderStatusOverrideAdmin(admin.ModelAdmin):

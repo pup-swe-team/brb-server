@@ -829,6 +829,7 @@ class ClientAlignmentContractTests(ChatBaseTestCase):
         self.assertEqual(status_before.status_code, status.HTTP_200_OK)
         self.assertFalse(status_before.data["is_blocked"])
         self.assertFalse(status_before.data["blocked_by_me"])
+        self.assertFalse(status_before.data["blocked_by_other"])
 
         block_res = self.client.post(f"/api/v1/users/{self.borrower.pk}/block/")
         self.assertEqual(block_res.status_code, status.HTTP_200_OK)
@@ -836,11 +837,25 @@ class ClientAlignmentContractTests(ChatBaseTestCase):
         status_lender = self.client.get(f"/api/v1/users/{self.borrower.pk}/block/")
         self.assertTrue(status_lender.data["is_blocked"])
         self.assertTrue(status_lender.data["blocked_by_me"])
+        self.assertFalse(status_lender.data["blocked_by_other"])
 
         self.client.force_authenticate(user=self.borrower)
         status_borrower = self.client.get(f"/api/v1/users/{self.lender.pk}/block/")
         self.assertTrue(status_borrower.data["is_blocked"])
         self.assertFalse(status_borrower.data["blocked_by_me"])
+        self.assertTrue(status_borrower.data["blocked_by_other"])
+
+        # Conversation endpoints also distinguish blocked_by_me vs blocked_by_other (FE-BUG-5004)
+        borrower_chat = self.client.get(f"/api/v1/chats/{conv_id}/")
+        self.assertEqual(borrower_chat.status_code, status.HTTP_200_OK)
+        self.assertTrue(borrower_chat.data["is_blocked"])
+        self.assertFalse(borrower_chat.data["blocked_by_me"])
+        self.assertTrue(borrower_chat.data["blocked_by_other"])
+
+        borrower_chats = self.client.get("/api/v1/chats/")
+        self.assertEqual(borrower_chats.status_code, status.HTTP_200_OK)
+        self.assertFalse(borrower_chats.data["results"][0]["blocked_by_me"])
+        self.assertTrue(borrower_chats.data["results"][0]["blocked_by_other"])
 
         # Blocked counterparty cannot POST unblock
         self.assertEqual(

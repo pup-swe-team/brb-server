@@ -116,6 +116,9 @@ def list_admin_verifications(
 
 
 def _open_queue_counts() -> dict[str, int]:
+    from apps.orders.services import sync_moderated_unreturned_cases
+
+    sync_moderated_unreturned_cases()
     verification_open = IdentityDocument.objects.filter(
         status__name=IDENTITY_DOCUMENT_STATUS_PENDING
     ).count()

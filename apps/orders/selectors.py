@@ -15,12 +15,14 @@ from apps.reports.models import ListingReport, UserReport
 from apps.users.models import IdentityDocument, User
 
 from .models import Dispute, DisputeEvidence, UnreturnedCase
+from .services import sync_moderated_unreturned_cases
 
 
 def list_unreturned_cases(
     *, status_filter: str | None = None
 ) -> QuerySet[UnreturnedCase]:
     """Return all UnreturnedCase rows ordered newest-first, optionally filtered by status."""
+    sync_moderated_unreturned_cases()
     qs = UnreturnedCase.objects.select_related(
         "order",
         "order__listing",

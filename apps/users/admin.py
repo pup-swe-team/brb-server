@@ -71,7 +71,7 @@ class UserAdmin(admin.ModelAdmin):
         "clear_selected_lender_holds",
     )
 
-    @admin.action(description="Revoke selected Lenders (CP-206)")
+    @admin.action(description="Revoke selected Lenders")
     def revoke_selected_lenders(self, request, queryset):
         if request.POST.get("_revoke_confirmed"):
             form = AdminLenderRevocationForm(request.POST)
@@ -122,7 +122,7 @@ class UserAdmin(admin.ModelAdmin):
         )
         self.message_user(request, f"Cleared {cleared} Lender application hold(s).")
 
-    @admin.action(description="Deactivate selected accounts (CP-1004)")
+    @admin.action(description="Deactivate selected accounts")
     def deactivate_selected_accounts(self, request, queryset) -> None:
         """
         The same close-out members can trigger themselves: status to
@@ -153,7 +153,7 @@ class UserAdmin(admin.ModelAdmin):
             )
         self.message_user(request, message)
 
-    @admin.action(description="Reactivate selected accounts (undo CP-1004)")
+    @admin.action(description="Reactivate selected accounts")
     def reactivate_selected_accounts(self, request, queryset) -> None:
         """Only `deactivated` accounts are restored; suspensions stay in place."""
         reactivated = queryset.filter(

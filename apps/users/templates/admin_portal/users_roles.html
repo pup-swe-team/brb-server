@@ -10,7 +10,7 @@
   <div>
     <h1>Users &amp; Roles Moderation</h1>
     <p style="margin: 4px 0 0 0; color: var(--muted); font-size: 13px;">
-      Manage account access, inspect PUP affiliations, and execute account suspensions or bans (CP-1101, CP-1109).
+      Manage account access, inspect PUP affiliations, and execute account suspensions or bans.
     </p>
   </div>
 </div>
@@ -184,7 +184,7 @@
                   <span class="badge" style="font-size: 11px; color: var(--red); background: #fee2e2; border: 1px solid #fecaca;">Permanently Banned</span>
                 {% endif %}
 
-                <!-- Revoke Lender action if active lender (CP-206) -->
+                <!-- Revoke Lender action if active lender -->
                 {% if u.lender_status == 'active' %}
                   <button type="button" class="btn btn-outline"
                           data-open-revoke-lender
@@ -204,7 +204,7 @@
                   </form>
                 {% endif %}
 
-                <!-- Moderation flag confirm / dismiss actions (CP-902) -->
+                <!-- Moderation flag confirm / dismiss actions -->
                 {% if u.is_flagged %}
                   {% if not u.is_flag_confirmed %}
                     <form method="post" action="{% url 'portal-user-confirm-flag' u.id %}" onsubmit="return confirm('Confirm flag for “{{ u.full_name|default:u.email|escapejs }}”? This will restrict them from creating listings or borrow requests.');" style="margin: 0;">

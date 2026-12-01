@@ -309,12 +309,19 @@ class DamageReportView(APIView):
             or request.data.get("borrower_response")
             or ""
         )
+        raw_return_code = (
+            request.data.get("return_code") or request.data.get("code") or ""
+        )
+        return_code = (
+            str(raw_return_code).strip() if raw_return_code is not None else ""
+        )
         evidence_files = _extract_uploaded_evidence_files(request)
         dispute = submit_damage_report(
             actor=request.user,
             order_id=order_id,
             description=description,
             evidence_files=evidence_files,
+            return_code=return_code,
         )
         return Response(
             DisputeDetailSerializer(dispute, context={"request": request}).data,

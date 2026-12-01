@@ -9,12 +9,12 @@
       <a class="nav-item {% if active_nav == 'dashboard' %}is-active{% endif %}" href="{% url 'portal-dashboard' %}">
         <svg class="nav-icon"><use href="#icon-dashboard"/></svg><span>Dashboard</span>
       </a>
-      <p class="nav-group">Verification <span class="nav-group-tag">Sprint 1</span></p>
+      <p class="nav-group">Verification</p>
       <a class="nav-item {% if active_nav == 'verification' %}is-active{% endif %}" href="{% url 'portal-verification-queue' %}">
         <svg class="nav-icon"><use href="#icon-verification"/></svg><span>Verification Queue</span>
         {% if nav_verification_count %}<span class="nav-badge">{{ nav_verification_count }}</span>{% endif %}
       </a>
-      <p class="nav-group">Configuration <span class="nav-group-tag">Sprint 2</span></p>
+      <p class="nav-group">Configuration</p>
       <a class="nav-item {% if active_nav == 'categories' %}is-active{% endif %}" href="{% url 'portal-listing-categories' %}">
         <svg class="nav-icon"><use href="#icon-categories"/></svg><span>Categories</span>
       </a>
@@ -46,7 +46,7 @@
         <svg class="nav-icon"><use href="#icon-disputes"/></svg><span>Disputes</span>
         {% if nav_disputes_count %}<span class="nav-badge">{{ nav_disputes_count }}</span>{% endif %}
       </a>
-      <p class="nav-group">System <span class="nav-group-tag">Sprint 5</span></p>
+      <p class="nav-group">System</p>
       <a class="nav-item {% if active_nav == 'system_parameters' %}is-active{% endif %}" href="{% url 'portal-system-parameters' %}">
         <svg class="nav-icon"><use href="#icon-settings"/></svg><span>System Parameters</span>
       </a>

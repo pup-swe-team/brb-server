@@ -28,7 +28,7 @@ from apps.notifications.models import Notification, NotificationType
 from apps.users.models import User
 
 from .constants import (
-    ALL_ORDER_STATUSES,
+    ADMIN_OVERRIDE_TARGET_STATUSES,
     CALENDAR_BLOCKING_ORDER_STATUSES,
     CALENDAR_RELEASING_ORDER_STATUSES,
     CLOSING_UNRETURNED_CASE_STATUSES,
@@ -41,9 +41,11 @@ from .constants import (
     ORDER_STATUS_OVERDUE,
     ORDER_STATUS_RETURNED,
     ORDER_STATUS_UNRETURNED,
+    RETURN_ELIGIBLE_ORDER_STATUSES,
     UNRETURNED_CASE_STATUS_ESCALATED,
     UNRETURNED_CASE_STATUS_OPEN,
     UNRETURNED_CASE_STATUS_RETURNED,
+    UNRETURNED_CASE_STATUS_UNRESOLVED,
 )
 from .models import (
     Dispute,
@@ -201,15 +203,18 @@ def request_borrow(
     borrowing_limit = raw_limit if raw_limit > 0 else DEFAULT_BORROWING_LIMIT
     current_held = _active_borrowed_orders_count(borrower)
     if current_held >= borrowing_limit:
-        raise ValidationError(
+        exc = ValidationError(
             {
                 "non_field_errors": (
-                    f"borrowing limit reached ({current_held}/{borrowing_limit}). "
-                    "Return existing items before requesting new ones."
+                    f"You have reached the borrowing limit ({current_held}/{borrowing_limit}). "
+                    f"You can only have {borrowing_limit} active or pending borrow requests at the same time. "
+                    "Please complete, return, or cancel one before requesting another item."
                 )
             },
             code="borrowing_limit_reached",
         )
+        exc.extra_data = {"borrowing_limit": borrowing_limit}
+        raise exc
 
     if listing.max_duration_days is not None:
         requested_days = (end_date - start_date).days + 1
@@ -705,6 +710,129 @@ def close_unreturned_case(
     return case
 
 
+def _sync_order_unreturned_case(
+    *,
+    order: Order,
+    normalized_status: str,
+    reason: str = "",
+) -> None:
+    """Create or update linked UnreturnedCase rows after an admin status change."""
+    if normalized_status == UNRETURNED_CASE_STATUS_UNRESOLVED:
+        target_status, _ = UnreturnedCaseStatus.objects.get_or_create(
+            name=UNRETURNED_CASE_STATUS_UNRESOLVED
+        )
+        existing = (
+            UnreturnedCase.objects.filter(order=order)
+            .order_by("-created_at", "-pk")
+            .first()
+        )
+        if existing is not None:
+            existing.status = target_status
+            if reason:
+                existing.resolution_notes = reason
+                existing.save(
+                    update_fields=["status", "resolution_notes", "updated_at"]
+                )
+            else:
+                existing.save(update_fields=["status", "updated_at"])
+        else:
+            UnreturnedCase.objects.create(
+                order=order,
+                status=target_status,
+                resolution_notes=reason,
+            )
+    elif normalized_status == ORDER_STATUS_UNRETURNED:
+        open_status, _ = UnreturnedCaseStatus.objects.get_or_create(
+            name=UNRETURNED_CASE_STATUS_OPEN
+        )
+        existing = (
+            UnreturnedCase.objects.filter(order=order)
+            .order_by("-created_at", "-pk")
+            .first()
+        )
+        if existing is not None:
+            existing.status = open_status
+            existing.escalated_at = None
+            existing.escalated_by = None
+            if reason:
+                existing.resolution_notes = reason
+                existing.save(
+                    update_fields=[
+                        "status",
+                        "escalated_at",
+                        "escalated_by",
+                        "resolution_notes",
+                        "updated_at",
+                    ]
+                )
+            else:
+                existing.save(
+                    update_fields=[
+                        "status",
+                        "escalated_at",
+                        "escalated_by",
+                        "updated_at",
+                    ]
+                )
+        else:
+            UnreturnedCase.objects.create(
+                order=order,
+                status=open_status,
+                resolution_notes=reason,
+            )
+    elif normalized_status in (ORDER_STATUS_RETURNED, ORDER_STATUS_COMPLETED):
+        returned_case_status, _ = UnreturnedCaseStatus.objects.get_or_create(
+            name=UNRETURNED_CASE_STATUS_RETURNED
+        )
+        update_kwargs: dict[str, object] = {"status": returned_case_status}
+        if reason:
+            update_kwargs["resolution_notes"] = reason
+        UnreturnedCase.objects.filter(
+            order=order,
+            status__name__in=(
+                UNRETURNED_CASE_STATUS_OPEN,
+                UNRETURNED_CASE_STATUS_ESCALATED,
+            ),
+        ).update(**update_kwargs)
+
+
+def sync_moderated_unreturned_cases() -> int:
+    """
+    Backfill UnreturnedCase rows for orders manually transitioned to
+    'unreturned' (or 'unresolved') via admin overrides without an existing case.
+    """
+    missing_orders = list(
+        Order.objects.filter(
+            status__name=ORDER_STATUS_UNRETURNED,
+            unreturned_cases__isnull=True,
+            status_overrides__isnull=False,
+        )
+        .distinct()
+        .order_by("pk")
+    )
+    if not missing_orders:
+        return 0
+
+    created_count = 0
+    for order in missing_orders:
+        latest_override = order.status_overrides.order_by(
+            "-overridden_at", "-pk"
+        ).first()
+        target_status = (
+            UNRETURNED_CASE_STATUS_UNRESOLVED
+            if latest_override
+            and latest_override.new_status == UNRETURNED_CASE_STATUS_UNRESOLVED
+            else ORDER_STATUS_UNRETURNED
+        )
+        _sync_order_unreturned_case(
+            order=order,
+            normalized_status=target_status,
+            reason=latest_override.reason if latest_override else "",
+        )
+        created_count += 1
+    return created_count
+
+
 @transaction.atomic
 def override_order_status(
     *,
@@ -714,16 +842,18 @@ def override_order_status(
     reason: str,
 ) -> tuple[Order, OrderStatusOverride]:
     """
-    Admin manual order status correction with a recorded reason (CP-506, FR8, FR14).
-    Creates an immutable OrderStatusOverride audit entry and syncs listing calendar blocks.
+    Admin manual order status correction with a recorded reason (FR8, FR14).
+    Creates an immutable OrderStatusOverride audit entry, syncs listing calendar
+    blocks, and creates/updates linked UnreturnedCase rows for unreturned or
+    unresolved transitions.
     """
     normalized_status = (new_status or "").strip().lower()
-    if normalized_status not in ALL_ORDER_STATUSES:
+    if normalized_status not in ADMIN_OVERRIDE_TARGET_STATUSES:
         raise ValidationError(
             {
                 "new_status": (
                     f"Invalid order status '{new_status}'. Must be one of: "
-                    f"{', '.join(ALL_ORDER_STATUSES)}."
+                    f"{', '.join(ADMIN_OVERRIDE_TARGET_STATUSES)}."
                 )
             }
         )
@@ -740,7 +870,13 @@ def override_order_status(
     )
     previous_status_name = order.status.name
 
-    target_status, _ = OrderStatus.objects.get_or_create(name=normalized_status)
+    target_order_status_name = (
+        ORDER_STATUS_UNRETURNED
+        if normalized_status == UNRETURNED_CASE_STATUS_UNRESOLVED
+        else normalized_status
+    )
+
+    target_status, _ = OrderStatus.objects.get_or_create(name=target_order_status_name)
     order.status = target_status
     order.save(update_fields=["status", "updated_at"])
 
@@ -752,6 +888,12 @@ def override_order_status(
         reason=cleaned_reason,
     )
 
+    _sync_order_unreturned_case(
+        order=order,
+        normalized_status=normalized_status,
+        reason=cleaned_reason,
+    )
+
     if normalized_status in CALENDAR_BLOCKING_ORDER_STATUSES:
         block_dates_for_order(order)
     elif normalized_status in CALENDAR_RELEASING_ORDER_STATUSES:
@@ -759,7 +901,7 @@ def override_order_status(
 
     _notify_both_parties(order, NOTIFICATION_TYPE_REPORT_UPDATES)
     logger.info(
-        "CP-506: Admin #%d manually overrode Order #%d status from '%s' to '%s' (Override #%d)",
+        "Admin #%d manually overrode Order #%d status from '%s' to '%s' (Override #%d)",
         admin.pk,
         order.pk,
         previous_status_name,
@@ -774,17 +916,20 @@ def override_order_status(
 # ---------------------------------------------------------------------------
 
 
-@transaction.atomic
 def submit_damage_report(
     *,
     actor: User,
     order_id: int,
     description: str,
     evidence_files: list | None = None,
+    return_code: str = "",
 ) -> Dispute:
     """
     Document item damage or missing parts on an eligible order (CP-903).
 
+    - Optionally verifies and consumes `return_code` atomically alongside dispute
+      creation so an invalid report or failed evidence upload never leaves the
+      order Disputed with 0 evidence.
     - Transitions eligible orders (`active`, `overdue`, `returned`) to `disputed`
       and releases blocked listing dates.
     - Creates a new open `Dispute` if none is open; if the borrower posts on an
@@ -794,7 +939,7 @@ def submit_damage_report(
       counterparty.
     """
     order = get_object_or_404(
-        Order.objects.select_for_update().select_related("listing", "status"),
+        Order.objects.select_related("listing", "status"),
         pk=order_id,
     )
     if actor.pk not in (order.borrower_id, order.listing.lender_id):
@@ -811,28 +956,15 @@ def submit_damage_report(
             f"Cannot submit a damage dispute for an order with status '{order.status.name}'."
         )
 
-    dispute = (
-        Dispute.objects.select_for_update()
-        .filter(order=order, status=Dispute.StatusChoices.OPEN)
-        .order_by("-created_at")
-        .first()
-    )
-    is_borrower_response = (
-        dispute is not None
-        and actor.pk == order.borrower_id
-        and dispute.raised_by_id != actor.pk
-    )
     resolved_uploads = [
         (uploaded_file, _infer_evidence_file_type(uploaded_file))
         for uploaded_file in (evidence_files or [])
     ]
-    if not is_borrower_response:
-        existing_types = (
-            set(dispute.evidences.values_list("file_type__name", flat=True))
-            if dispute is not None
-            else set()
-        )
-        combined_types = existing_types | {ft.name for _, ft in resolved_uploads}
+    cleaned_return_code = (return_code or "").strip()
+
+    # Atomic single-step return verification + damage report submission
+    if cleaned_return_code and order.status.name in RETURN_ELIGIBLE_ORDER_STATUSES:
+        combined_types = {ft.name for _, ft in resolved_uploads}
         missing: list[str] = []
         if FILE_TYPE_PHOTO not in combined_types:
             missing.append("At least one photo is required.")
@@ -841,43 +973,91 @@ def submit_damage_report(
         if missing:
             raise ValidationError({"evidence": missing})
 
-    if order.status.name != ORDER_STATUS_DISPUTED:
-        _set_order_status(order, ORDER_STATUS_DISPUTED)
-        release_dates_for_order(order)
+        from apps.codes.services import verify_return_code
 
-    if dispute is None:
-        dispute = Dispute.objects.create(
-            order=order,
-            raised_by=actor,
-            description=cleaned_description,
-            status=Dispute.StatusChoices.OPEN,
+        _, _, dispute = verify_return_code(
+            order_id=order_id,
+            actor=actor,
+            code_value=cleaned_return_code,
+            flagged=True,
+            dispute_description=cleaned_description,
+            evidence_files=evidence_files,
         )
-    elif is_borrower_response:
-        dispute.borrower_response = cleaned_description
-        dispute.save(update_fields=["borrower_response", "updated_at"])
-    else:
-        dispute.description = cleaned_description
-        dispute.save(update_fields=["description", "updated_at"])
+        return dispute
 
-    for uploaded_file, file_type_model in resolved_uploads:
-        DisputeEvidence.objects.create(
-            dispute=dispute,
-            submitted_by=actor,
-            file_reference=uploaded_file,
-            file_type=file_type_model,
+    with transaction.atomic():
+        order = get_object_or_404(
+            Order.objects.select_for_update().select_related("listing", "status"),
+            pk=order_id,
         )
+        if order.status.name not in DISPUTE_ELIGIBLE_ORDER_STATUSES:
+            raise OrderCaseConflictError(
+                f"Cannot submit a damage dispute for an order with status '{order.status.name}'."
+            )
 
-    if actor.pk == order.borrower_id:
-        _notify_lender(order, NOTIFICATION_TYPE_REPORT_UPDATES)
-    else:
-        _notify_borrower(order, NOTIFICATION_TYPE_REPORT_UPDATES)
+        dispute = (
+            Dispute.objects.select_for_update()
+            .filter(order=order, status=Dispute.StatusChoices.OPEN)
+            .order_by("-created_at")
+            .first()
+        )
+        is_borrower_response = (
+            dispute is not None
+            and actor.pk == order.borrower_id
+            and dispute.raised_by_id != actor.pk
+        )
+        if not is_borrower_response:
+            existing_types = (
+                set(dispute.evidences.values_list("file_type__name", flat=True))
+                if dispute is not None
+                else set()
+            )
+            combined_types = existing_types | {ft.name for _, ft in resolved_uploads}
+            missing = []
+            if FILE_TYPE_PHOTO not in combined_types:
+                missing.append("At least one photo is required.")
+            if FILE_TYPE_VIDEO not in combined_types:
+                missing.append("At least one video is required.")
+            if missing:
+                raise ValidationError({"evidence": missing})
 
-    logger.info(
-        "CP-903: User #%d updated/opened Dispute #%d on Order #%d",
-        actor.pk,
-        dispute.pk,
-        order.pk,
-    )
+        if order.status.name != ORDER_STATUS_DISPUTED:
+            _set_order_status(order, ORDER_STATUS_DISPUTED)
+            release_dates_for_order(order)
+
+        if dispute is None:
+            dispute = Dispute.objects.create(
+                order=order,
+                raised_by=actor,
+                description=cleaned_description,
+                status=Dispute.StatusChoices.OPEN,
+            )
+        elif is_borrower_response:
+            dispute.borrower_response = cleaned_description
+            dispute.save(update_fields=["borrower_response", "updated_at"])
+        else:
+            dispute.description = cleaned_description
+            dispute.save(update_fields=["description", "updated_at"])
+
+        for uploaded_file, file_type_model in resolved_uploads:
+            DisputeEvidence.objects.create(
+                dispute=dispute,
+                submitted_by=actor,
+                file_reference=uploaded_file,
+                file_type=file_type_model,
+            )
+
+        if actor.pk == order.borrower_id:
+            _notify_lender(order, NOTIFICATION_TYPE_REPORT_UPDATES)
+        else:
+            _notify_borrower(order, NOTIFICATION_TYPE_REPORT_UPDATES)
+
+        logger.info(
+            "User #%d updated/opened Dispute #%d on Order #%d",
+            actor.pk,
+            dispute.pk,
+            order.pk,
+        )
     return dispute
 
 

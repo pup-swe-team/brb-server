@@ -299,3 +299,35 @@ class BorrowRequestTests(APITestCase):
             format="json",
         )
         self.assertEqual(allowed.status_code, status.HTTP_201_CREATED)
+
+    def test_borrowing_limit_reached_returns_integer_limit_and_dashboard_matches(self):
+        """FE-BUG-5011: POST /orders/ 400 and borrower dashboard expose dynamic borrowing_limit."""
+        SystemConfig.objects.update_or_create(
+            config_key="borrowing_limit",
+            defaults={"config_value": "2"},
+        )
+        self.make_order("requested", self.start, self.end)
+        self.make_order(
+            "active",
+            self.start + timedelta(days=5),
+            self.start + timedelta(days=6),
+        )
+        self.client.force_authenticate(user=self.borrower)
+
+        dash_res = self.client.get("/api/v1/users/me/borrower-dashboard/")
+        self.assertEqual(dash_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(dash_res.data.get("borrowing_limit"), 2)
+
+        res = self.client.post(
+            self.url,
+            self.payload(
+                start_date=(self.start + timedelta(days=8)).isoformat(),
+                end_date=(self.start + timedelta(days=9)).isoformat(),
+            ),
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res.data.get("code"), "borrowing_limit_reached")
+        self.assertIs(type(res.data.get("borrowing_limit")), int)
+        self.assertEqual(res.data.get("borrowing_limit"), 2)
+        self.assertIn("2", str(res.data.get("detail", "")))

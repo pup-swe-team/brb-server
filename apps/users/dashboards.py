@@ -115,7 +115,8 @@ class BorrowerDashboardView(APIView):
         grouped["past"] = []
         for name in past_statuses:
             grouped["past"].extend(grouped.get(name, []))
-        borrowing_limit = get_int_config(BORROWING_LIMIT, DEFAULT_BORROWING_LIMIT)
+        raw_limit = get_int_config(BORROWING_LIMIT, DEFAULT_BORROWING_LIMIT)
+        borrowing_limit = raw_limit if raw_limit > 0 else DEFAULT_BORROWING_LIMIT
         items_held = sum(
             1
             for order in orders

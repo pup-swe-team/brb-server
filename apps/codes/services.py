@@ -295,6 +295,35 @@ def _generate_order_auth_code(
     return auth_code
 
 
+def _consume_auth_code(
+    *,
+    matched_code: AuthCode,
+    code_type_name: str,
+    order: Order,
+    actor: User,
+    now: datetime,
+) -> AuthCode:
+    """Mark a validated AuthCode as used and record the successful attempt."""
+    used_status, _ = AuthCodeStatus.objects.get_or_create(name=CODE_STATUS_USED)
+    matched_code.auth_status = used_status
+    matched_code.used_at = now
+    matched_code.save(update_fields=["auth_status", "used_at"])
+
+    AuthCodeAttempt.objects.create(
+        code=matched_code,
+        attempted_by=actor,
+        was_successful=True,
+    )
+    logger.info(
+        "Validated %s AuthCode #%d on Order #%d by User #%d",
+        code_type_name,
+        matched_code.pk,
+        order.pk,
+        actor.pk,
+    )
+    return matched_code
+
+
 def _validate_and_consume_auth_code(
     *,
     order: Order,
@@ -304,6 +333,7 @@ def _validate_and_consume_auth_code(
     allowed_order_statuses: tuple[str, ...],
     invalid_state_message: str,
     now: datetime | None = None,
+    consume: bool = True,
 ) -> AuthCode:
     """
     Validate a submitted 6-digit OTP against `order` and `code_type_name`.
@@ -409,25 +439,16 @@ def _validate_and_consume_auth_code(
             code="invalid_code",
         )
 
-    # 7. Valid active code -> mark used and record successful attempt
-    used_status, _ = AuthCodeStatus.objects.get_or_create(name=CODE_STATUS_USED)
-    matched_code.auth_status = used_status
-    matched_code.used_at = now
-    matched_code.save(update_fields=["auth_status", "used_at"])
-
-    AuthCodeAttempt.objects.create(
-        code=matched_code,
-        attempted_by=actor,
-        was_successful=True,
+    # 7. Valid active code -> optionally mark used now (or let caller consume atomically)
+    if not consume:
+        return matched_code
+    return _consume_auth_code(
+        matched_code=matched_code,
+        code_type_name=code_type_name,
+        order=order,
+        actor=actor,
+        now=now,
     )
-    logger.info(
-        "Validated %s AuthCode #%d on Order #%d by User #%d",
-        code_type_name,
-        matched_code.pk,
-        order.pk,
-        actor.pk,
-    )
-    return matched_code
 
 
 # ---------------------------------------------------------------------------
@@ -527,7 +548,7 @@ def _infer_evidence_file_type(uploaded_file) -> FileType:
     content_type = (getattr(uploaded_file, "content_type", "") or "").lower()
     filename = (getattr(uploaded_file, "name", "") or "").lower()
     if content_type.startswith("video/") or filename.endswith(
-        (".mp4", ".mov", ".avi", ".mkv", ".webm")
+        (".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".3gp", ".flv", ".wmv")
     ):
         file_type, _ = FileType.objects.get_or_create(name=FILE_TYPE_VIDEO)
     else:
@@ -594,7 +615,7 @@ def verify_return_code(
     if order.listing.lender_id != actor.pk:
         raise PermissionDenied("Only the listing's lender can verify the return code.")
 
-    consumed_code = _validate_and_consume_auth_code(
+    validated_code = _validate_and_consume_auth_code(
         order=order,
         code_type_name=CODE_TYPE_RETURN,
         actor=actor,
@@ -602,6 +623,7 @@ def verify_return_code(
         allowed_order_statuses=RETURN_ELIGIBLE_ORDER_STATUSES,
         invalid_state_message="Return codes can only be verified for Active or Overdue orders.",
         now=now,
+        consume=False,
     )
 
     dispute: Dispute | None = None
@@ -610,6 +632,19 @@ def verify_return_code(
             Order.objects.select_for_update()
             .select_related("listing", "status")
             .get(pk=order.pk)
+        )
+        locked_code = AuthCode.objects.select_for_update().get(pk=validated_code.pk)
+        if locked_code.auth_status.name != CODE_STATUS_ACTIVE:
+            raise ValidationError(
+                {"code": "This authentication code has already been used."},
+                code="code_used",
+            )
+        consumed_code = _consume_auth_code(
+            matched_code=locked_code,
+            code_type_name=CODE_TYPE_RETURN,
+            order=locked_order,
+            actor=actor,
+            now=now,
         )
         # Step 1: Set Returned + stop tracking + release dates + notify Borrower
         _set_order_status(locked_order, ORDER_STATUS_RETURNED)
