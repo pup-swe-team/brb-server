@@ -703,3 +703,82 @@ class DamageReportAndDisputeTests(APITestCase):
         self.assertEqual(dash_res.status_code, status.HTTP_200_OK)
         past_statuses = {row["status"] for row in dash_res.data["past_orders"]}
         self.assertTrue({"returned", "disputed", "expired"}.issubset(past_statuses))
+
+    def test_one_dispute_limit_enforced_for_lender_and_borrower(self):
+        """Enforce one dispute per order for lender and one counter-response for borrower."""
+        from apps.codes.services import generate_return_code
+
+        url = reverse("order-damage-report", kwargs={"order_id": self.order.pk})
+        detail_url = reverse("order-detail", kwargs={"pk": self.order.pk})
+        return_code = generate_return_code(order_id=self.order.pk, actor=self.borrower)
+
+        # Before filing: has_dispute is False
+        self.client.force_authenticate(user=self.lender)
+        before_detail = self.client.get(detail_url)
+        self.assertEqual(before_detail.status_code, status.HTTP_200_OK)
+        self.assertFalse(before_detail.json()["has_dispute"])
+        self.assertFalse(before_detail.json()["has_borrower_response"])
+
+        # 1st submission succeeds atomically with return_code
+        first_res = self.client.post(
+            url,
+            {
+                "description": "Cracked casing",
+                "return_code": return_code.code_value,
+                "evidence": [
+                    SimpleUploadedFile("p1.jpg", b"p1", content_type="image/jpeg"),
+                    SimpleUploadedFile("v1.mp4", b"v1", content_type="video/mp4"),
+                ],
+            },
+            format="multipart",
+        )
+        self.assertEqual(first_res.status_code, status.HTTP_201_CREATED)
+
+        # OrderDetail now exposes has_dispute=True
+        after_detail = self.client.get(detail_url)
+        self.assertTrue(after_detail.json()["has_dispute"])
+        self.assertFalse(after_detail.json()["has_borrower_response"])
+
+        # 2nd lender submission on the same order -> 409 Conflict
+        second_res = self.client.post(
+            url,
+            {
+                "description": "Trying a second dispute",
+                "evidence": [
+                    SimpleUploadedFile("p2.jpg", b"p2", content_type="image/jpeg"),
+                    SimpleUploadedFile("v2.mp4", b"v2", content_type="video/mp4"),
+                ],
+            },
+            format="multipart",
+        )
+        self.assertEqual(second_res.status_code, status.HTTP_409_CONFLICT)
+
+        # Even if admin overrides order status back to active, lender still cannot file a 2nd dispute
+        active_st, _ = OrderStatus.objects.get_or_create(name="active")
+        self.order.status = active_st
+        self.order.save(update_fields=["status"])
+        new_code = generate_return_code(order_id=self.order.pk, actor=self.borrower)
+        verify_flagged_res = self.client.post(
+            reverse("codes-verify-return"),
+            {"order_id": self.order.pk, "code": new_code.code_value, "flagged": True},
+            format="json",
+        )
+        self.assertEqual(verify_flagged_res.status_code, status.HTTP_409_CONFLICT)
+
+        # Restore disputed so borrower responds once; 2nd borrower response -> 409 Conflict
+        disputed_st, _ = OrderStatus.objects.get_or_create(name="disputed")
+        self.order.status = disputed_st
+        self.order.save(update_fields=["status"])
+        self.client.force_authenticate(user=self.borrower)
+        resp_url = reverse("order-dispute-response", kwargs={"order_id": self.order.pk})
+        b1 = self.client.post(
+            resp_url, {"description": "It was intact."}, format="json"
+        )
+        self.assertEqual(b1.status_code, status.HTTP_201_CREATED)
+        b_detail = self.client.get(detail_url)
+        self.assertTrue(b_detail.json()["has_borrower_response"])
+
+        b2 = self.client.post(
+            resp_url, {"description": "Second response."}, format="json"
+        )
+        self.assertEqual(b2.status_code, status.HTTP_409_CONFLICT)

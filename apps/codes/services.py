@@ -615,6 +615,14 @@ def verify_return_code(
     if order.listing.lender_id != actor.pk:
         raise PermissionDenied("Only the listing's lender can verify the return code.")
 
+    if flagged:
+        from apps.orders.services import OrderCaseConflictError, has_filed_dispute
+
+        if has_filed_dispute(order):
+            raise OrderCaseConflictError(
+                "A damage dispute has already been filed for this order."
+            )
+
     validated_code = _validate_and_consume_auth_code(
         order=order,
         code_type_name=CODE_TYPE_RETURN,

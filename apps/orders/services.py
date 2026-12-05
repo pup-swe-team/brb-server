@@ -916,6 +916,27 @@ def override_order_status(
 # ---------------------------------------------------------------------------
 
 
+def has_filed_dispute(order: Order) -> bool:
+    """
+    Return True once a dispute on `order` has been filed with evidence or
+    closed/escalated (distinguishing an empty flagged return placeholder from
+    a completed dispute submission).
+    """
+    return (
+        Dispute.objects.filter(order=order)
+        .filter(
+            Q(
+                status__in=(
+                    Dispute.StatusChoices.ESCALATED,
+                    Dispute.StatusChoices.RESOLVED,
+                )
+            )
+            | Q(evidences__isnull=False)
+        )
+        .exists()
+    )
+
+
 def submit_damage_report(
     *,
     actor: User,
@@ -927,16 +948,11 @@ def submit_damage_report(
     """
     Document item damage or missing parts on an eligible order (CP-903).
 
+    - Enforces at most one filed damage dispute per order for the lender and at
+      most one counter-response for the borrower.
     - Optionally verifies and consumes `return_code` atomically alongside dispute
       creation so an invalid report or failed evidence upload never leaves the
       order Disputed with 0 evidence.
-    - Transitions eligible orders (`active`, `overdue`, `returned`) to `disputed`
-      and releases blocked listing dates.
-    - Creates a new open `Dispute` if none is open; if the borrower posts on an
-      existing open dispute raised by the lender, records `borrower_response`
-      without overwriting the lender's original `description`.
-    - Persists uploaded photo/video `DisputeEvidence` rows and notifies the
-      counterparty.
     """
     order = get_object_or_404(
         Order.objects.select_related("listing", "status"),
@@ -954,6 +970,12 @@ def submit_damage_report(
     if order.status.name not in DISPUTE_ELIGIBLE_ORDER_STATUSES:
         raise OrderCaseConflictError(
             f"Cannot submit a damage dispute for an order with status '{order.status.name}'."
+        )
+
+    is_borrower = actor.pk == order.borrower_id
+    if not is_borrower and has_filed_dispute(order):
+        raise OrderCaseConflictError(
+            "A damage dispute has already been filed for this order."
         )
 
     resolved_uploads = [
@@ -1006,7 +1028,16 @@ def submit_damage_report(
             and actor.pk == order.borrower_id
             and dispute.raised_by_id != actor.pk
         )
-        if not is_borrower_response:
+        if is_borrower_response:
+            if (dispute.borrower_response or "").strip():
+                raise OrderCaseConflictError(
+                    "You have already submitted a response to this dispute."
+                )
+        else:
+            if has_filed_dispute(order):
+                raise OrderCaseConflictError(
+                    "A damage dispute has already been filed for this order."
+                )
             existing_types = (
                 set(dispute.evidences.values_list("file_type__name", flat=True))
                 if dispute is not None

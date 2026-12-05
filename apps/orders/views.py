@@ -58,13 +58,17 @@ class BorrowRequestView(APIView):
         role = (request.query_params.get("role") or "").strip().lower()
         expire_unanswered_requests()
         process_overdue_and_unreturned_orders()
-        queryset = Order.objects.select_related(
-            "listing",
-            "listing__pickup_location",
-            "listing__lender",
-            "borrower",
-            "status",
-        ).order_by("-created_at")
+        queryset = (
+            Order.objects.select_related(
+                "listing",
+                "listing__pickup_location",
+                "listing__lender",
+                "borrower",
+                "status",
+            )
+            .prefetch_related("disputes__evidences")
+            .order_by("-created_at")
+        )
         if role in ("borrower",):
             orders = queryset.filter(borrower=request.user)
         elif role in ("lender",):
@@ -124,7 +128,7 @@ class OrderDetailView(APIView):
                 "listing__lender",
                 "borrower",
                 "status",
-            ),
+            ).prefetch_related("disputes__evidences"),
             pk=pk,
         )
         if request.user.pk not in (order.borrower_id, order.listing.lender_id):

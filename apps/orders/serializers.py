@@ -75,6 +75,8 @@ class OrderDetailSerializer(BorrowRequestResultSerializer):
     review_deadline = serializers.SerializerMethodField()
     review = serializers.SerializerMethodField()
     reviews = serializers.SerializerMethodField()
+    has_dispute = serializers.SerializerMethodField()
+    has_borrower_response = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
@@ -103,10 +105,45 @@ class OrderDetailSerializer(BorrowRequestResultSerializer):
             "review_deadline",
             "review",
             "reviews",
+            "has_dispute",
+            "has_borrower_response",
             "completed_at",
             "created_at",
             "updated_at",
         ]
+
+    def _get_dispute_flags(self, obj) -> tuple[bool, bool]:
+        if not hasattr(obj, "_cached_dispute_flags"):
+            prefetched = getattr(obj, "_prefetched_objects_cache", {}).get("disputes")
+            if prefetched is not None:
+                disputes = list(prefetched)
+            else:
+                disputes = list(
+                    Dispute.objects.filter(order_id=obj.pk).prefetch_related(
+                        "evidences"
+                    )
+                )
+            has_dispute = getattr(obj.status, "name", "") == "disputed" or any(
+                d.status
+                in (Dispute.StatusChoices.ESCALATED, Dispute.StatusChoices.RESOLVED)
+                or (
+                    bool(getattr(d, "_prefetched_objects_cache", {})["evidences"])
+                    if "evidences" in getattr(d, "_prefetched_objects_cache", {})
+                    else d.evidences.exists()
+                )
+                for d in disputes
+            )
+            has_borrower_resp = any(
+                bool((d.borrower_response or "").strip()) for d in disputes
+            )
+            obj._cached_dispute_flags = (has_dispute, has_borrower_resp)
+        return obj._cached_dispute_flags
+
+    def get_has_dispute(self, obj) -> bool:
+        return self._get_dispute_flags(obj)[0]
+
+    def get_has_borrower_response(self, obj) -> bool:
+        return self._get_dispute_flags(obj)[1]
 
     def _get_lockout_info(self, obj) -> dict:
         request = self.context.get("request")
