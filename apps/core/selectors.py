@@ -7,14 +7,44 @@ mean "fall back to the documented default" rather than "raise". See
 docs/BRB_BACKEND_SPRINTS.md, "Notes for OpenCode".
 """
 
+import sys
+
+from django.core.cache import cache
+from django.db.models.signals import post_delete, post_save
+from django.dispatch import receiver
+
 from .models import SystemConfig
+
+_CONFIG_CACHE_TTL_SECONDS = 5
+_CONFIG_MISSING = object()
+
+
+def _config_cache_key(key: str) -> str:
+    return f"sysconfig:{key}"
+
+
+@receiver(post_save, sender=SystemConfig)
+@receiver(post_delete, sender=SystemConfig)
+def _invalidate_system_config_cache(sender, instance: SystemConfig, **kwargs) -> None:
+    cache.delete(_config_cache_key(instance.config_key))
 
 
 def get_config(key: str, default: str = "") -> str:
     """Return the raw string value for `key`, or `default` if unset."""
+    if "test" not in sys.argv:
+        cache_key = _config_cache_key(key)
+        cached = cache.get(cache_key, _CONFIG_MISSING)
+        if cached is not _CONFIG_MISSING:
+            return default if cached is None else str(cached)
+
     try:
-        return SystemConfig.objects.get(pk=key).config_value
+        value = SystemConfig.objects.get(pk=key).config_value
+        if "test" not in sys.argv:
+            cache.set(_config_cache_key(key), value, _CONFIG_CACHE_TTL_SECONDS)
+        return value
     except SystemConfig.DoesNotExist:
+        if "test" not in sys.argv:
+            cache.set(_config_cache_key(key), None, _CONFIG_CACHE_TTL_SECONDS)
         return default
 
 

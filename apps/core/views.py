@@ -1,3 +1,6 @@
+import logging
+
+from django.db import connection
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import IsAdminUser
@@ -18,20 +21,37 @@ from apps.users.services import (
 
 from .cron import CronSecretMixin
 
+logger = logging.getLogger(__name__)
+
 
 class HealthView(APIView):
     """
-    Liveness probe for Render's health checks (no auth, no DB access).
+    Liveness probe for Render's health checks (no auth, no DB access by default).
 
     GET /healthz/ -- must answer 200 quickly so the platform does not restart
     the instance; deliberately avoids touching the database so a sleeping
     Postgres does not turn a healthy app into a failed check.
+    GET /healthz/?db=1 -- optional smoke-test DB readiness probe.
     """
 
     authentication_classes = ()
     permission_classes = ()
 
     def get(self, request: Request) -> Response:
+        if request.query_params.get("db") in ("1", "true"):
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT 1")
+                    cursor.fetchone()
+            except Exception:
+                logger.exception("Health check database probe failed")
+                return Response(
+                    {"status": "error", "database": "unavailable"},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            return Response(
+                {"status": "ok", "database": "ok"}, status=status.HTTP_200_OK
+            )
         return Response({"status": "ok"}, status=status.HTTP_200_OK)
 
 
@@ -57,6 +77,10 @@ class DeactivateUnverifiedAccountsView(CronSecretMixin):
             return error_response
 
         deactivated_ids = deactivate_unverified_users()
+        logger.info(
+            "CRON job 'deactivate-unverified' completed: deactivated_count=%d",
+            len(deactivated_ids),
+        )
 
         return Response(
             {
@@ -82,6 +106,10 @@ class ExpireBorrowRequestsView(CronSecretMixin):
             return error_response
 
         expired_ids = expire_unanswered_requests()
+        logger.info(
+            "CRON job 'expire-borrow-requests' completed: expired_count=%d",
+            len(expired_ids),
+        )
         return Response(
             {
                 "job": "expire-borrow-requests",
@@ -112,6 +140,12 @@ class CheckOverdueOrdersView(CronSecretMixin):
 
         now = timezone.now()
         summary = process_overdue_and_unreturned_orders(now=now)
+        logger.info(
+            "CRON job 'check-overdue' completed: expired_codes=%d overdue=%d unreturned=%d",
+            summary["expired_code_count"],
+            summary["overdue_count"],
+            summary["unreturned_count"],
+        )
         return Response(
             {
                 "job": "check-overdue",
@@ -139,6 +173,10 @@ class AutoFlagRepeatedlyReportedUsersJobView(CronSecretMixin):
             return error_response
 
         summary = auto_flag_repeatedly_reported_users()
+        logger.info(
+            "CRON job 'auto-flag-users' completed: flagged_count=%s",
+            summary.get("flagged_count", 0),
+        )
         return Response(
             {
                 "job": "auto-flag-users",

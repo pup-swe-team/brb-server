@@ -75,6 +75,9 @@ class OrderAdmin(admin.ModelAdmin):
         super().save_model(request, obj, form, change)
 
         if change and "status" in getattr(form, "changed_data", ()):
+            from apps.listings.services import deactivate_listing_for_unreturned_order
+
+            from .constants import ORDER_STATUS_UNRETURNED
             from .services import _sync_order_unreturned_case
 
             new_status_name = obj.status.name if obj.status_id else ""
@@ -90,13 +93,26 @@ class OrderAdmin(admin.ModelAdmin):
                 order=obj,
                 normalized_status=new_status_name,
             )
+            if new_status_name == ORDER_STATUS_UNRETURNED:
+                deactivate_listing_for_unreturned_order(
+                    listing_id=obj.listing_id,
+                    order_id=obj.pk,
+                )
         elif not change and obj.status_id:
+            from apps.listings.services import deactivate_listing_for_unreturned_order
+
+            from .constants import ORDER_STATUS_UNRETURNED
             from .services import _sync_order_unreturned_case
 
             _sync_order_unreturned_case(
                 order=obj,
                 normalized_status=obj.status.name,
             )
+            if obj.status.name == ORDER_STATUS_UNRETURNED:
+                deactivate_listing_for_unreturned_order(
+                    listing_id=obj.listing_id,
+                    order_id=obj.pk,
+                )
 
 
 @admin.register(OrderStatusOverride)

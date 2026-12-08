@@ -398,9 +398,38 @@ def mark_notification_as_read(*, notification_id: int, user: User) -> Notificati
 
 
 @transaction.atomic
+def mark_notification_as_unread(*, notification_id: int, user: User) -> Notification:
+    """Mark a single notification as unread (FE-BUG-6003)."""
+    notif = Notification.objects.select_for_update().get(pk=notification_id, user=user)
+    if notif.is_read:
+        notif.is_read = False
+        notif.save(update_fields=["is_read"])
+    return notif
+
+
+@transaction.atomic
 def mark_all_notifications_as_read(*, user: User) -> int:
     """Mark all unread notifications for `user` as read."""
     return Notification.objects.filter(user=user, is_read=False).update(is_read=True)
+
+
+@transaction.atomic
+def delete_notification(*, notification_id: int, user: User) -> None:
+    """Remove a single notification owned by `user` (FE-BUG-6003)."""
+    deleted_count, _ = Notification.objects.filter(
+        pk=notification_id, user=user
+    ).delete()
+    if deleted_count == 0:
+        raise Notification.DoesNotExist(
+            f"Notification #{notification_id} does not exist for user #{user.pk}."
+        )
+
+
+@transaction.atomic
+def clear_all_notifications(*, user: User) -> int:
+    """Remove all notifications owned by `user` (FE-BUG-6003)."""
+    deleted_count, _ = Notification.objects.filter(user=user).delete()
+    return deleted_count
 
 
 def process_upcoming_due_date_notifications(
@@ -414,7 +443,7 @@ def process_upcoming_due_date_notifications(
     today = timezone.localdate(now)
     tomorrow = today + timedelta(days=1)
 
-    active_orders = (
+    active_orders = list(
         Order.objects.filter(
             status__name=ORDER_STATUS_ACTIVE,
             end_date=tomorrow,
@@ -422,20 +451,23 @@ def process_upcoming_due_date_notifications(
         .select_related("borrower", "listing")
         .order_by("pk")
     )
+    if not active_orders:
+        return []
+
+    notif_type = get_notification_type(NOTIFICATION_TYPE_UPCOMING_DUE_DATE)
+    ref_ids = [str(order.pk) for order in active_orders]
+    already_notified_pairs = set(
+        Notification.objects.filter(
+            type=notif_type,
+            reference_id__in=ref_ids,
+            user_id__in={order.borrower_id for order in active_orders},
+        ).values_list("user_id", "reference_id")
+    )
 
     created_notifs: list[Notification] = []
-    notif_type = get_notification_type(NOTIFICATION_TYPE_UPCOMING_DUE_DATE)
-
     for order in active_orders:
         ref_str = str(order.pk)
-        # Only notify once per order for upcoming due date
-        already_notified = Notification.objects.filter(
-            user_id=order.borrower_id,
-            type=notif_type,
-            reference_id=ref_str,
-        ).exists()
-
-        if not already_notified:
+        if (order.borrower_id, ref_str) not in already_notified_pairs:
             notif = create_notification(
                 user=order.borrower,
                 event_name=NOTIFICATION_TYPE_UPCOMING_DUE_DATE,
@@ -443,6 +475,7 @@ def process_upcoming_due_date_notifications(
             )
             if notif:
                 created_notifs.append(notif)
+            already_notified_pairs.add((order.borrower_id, ref_str))
             logger.info(
                 "CP-801: upcoming due date reminder sent for Order #%d to Borrower #%d",
                 order.pk,

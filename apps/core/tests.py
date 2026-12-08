@@ -355,3 +355,42 @@ class AdminSystemConfigEndpointTests(APITestCase):
         self.assertEqual(
             SystemConfig.objects.get(config_key="review_window_days").config_value, "14"
         )
+
+
+@override_settings(CRON_SECRET_TOKEN=SECRET, DEBUG=False)
+class ScheduledJobsProductionConfigTests(APITestCase):
+    """Verify all scheduled job endpoints and DB readiness probe under production configuration."""
+
+    JOB_URLS = (
+        "job-deactivate-unverified",
+        "job-expire-borrow-requests",
+        "job-check-overdue",
+        "job-auto-flag-users",
+    )
+
+    def test_all_scheduled_jobs_enforce_secret_and_run_cleanly(self) -> None:
+        for url_name in self.JOB_URLS:
+            url = reverse(url_name)
+            self.assertEqual(
+                self.client.post(url).status_code, status.HTTP_401_UNAUTHORIZED
+            )
+            self.assertEqual(
+                self.client.get(url, HTTP_AUTHORIZATION=f"Bearer {SECRET}").status_code,
+                status.HTTP_405_METHOD_NOT_ALLOWED,
+            )
+            with override_settings(CRON_SECRET_TOKEN=""):
+                self.assertEqual(
+                    self.client.post(
+                        url, HTTP_AUTHORIZATION=f"Bearer {SECRET}"
+                    ).status_code,
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+
+            ok = self.client.post(url, HTTP_AUTHORIZATION=f"Bearer {SECRET}")
+            self.assertEqual(ok.status_code, status.HTTP_200_OK)
+            self.assertIn("no-store", ok.headers.get("Cache-Control", ""))
+
+    def test_healthz_optional_database_smoke_probe(self) -> None:
+        res = self.client.get(reverse("healthz"), {"db": "1"})
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data, {"status": "ok", "database": "ok"})

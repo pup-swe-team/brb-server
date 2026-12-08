@@ -75,3 +75,7 @@ services:
         sync: false
       - key: CLOUDINARY_URL
         sync: false
+      # Shared secret checked by cron-job.org on POST /api/v1/jobs/
+      # (deactivate-unverified, expire-borrow-requests, check-overdue, auto-flag-users)
+      - key: CRON_SECRET_TOKEN
+        sync: false

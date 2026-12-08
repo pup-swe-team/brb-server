@@ -96,11 +96,13 @@ class FrontendBackendLiveIntegrationTests(APITestCase):
         """Simulates getOrderReview() and submitReview() from reviewsService.ts."""
         self.client.force_authenticate(user=self.borrower)
 
-        # 1. Frontend calls getOrderReview(orderId) before reviewing: expects null (404)
+        # 1. Frontend calls getOrderReview(orderId) before reviewing: expects null my_review (200)
         get_before = self.client.get(
             f"/api/v1/orders/{self.completed_order.pk}/review/"
         )
-        self.assertEqual(get_before.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(get_before.status_code, status.HTTP_200_OK)
+        self.assertIsNone(get_before.data["my_review"])
+        self.assertIsNone(get_before.data["counterpart_review"])
 
         # 2. Frontend calls submitReview({ orderId, rating, comment })
         submit_res = self.client.post(

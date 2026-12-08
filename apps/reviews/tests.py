@@ -310,10 +310,12 @@ class ReviewSubmissionTests(TestCase):
         self.assertFalse(detail_after.data["can_report"])
 
     def test_singular_order_review_endpoint(self) -> None:
-        """GET /orders/<id>/review/ returns 404 before review and 200 with review object after review."""
+        """GET /orders/<id>/review/ returns my_review/counterpart_review and 200 both before and after review."""
         self.client.force_authenticate(user=self.borrower)
         get_before = self.client.get(f"/api/v1/orders/{self.order.pk}/review/")
-        self.assertEqual(get_before.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(get_before.status_code, status.HTTP_200_OK)
+        self.assertIsNone(get_before.data["my_review"])
+        self.assertIsNone(get_before.data["counterpart_review"])
 
         post_resp = self.client.post(
             f"/api/v1/orders/{self.order.pk}/review/",
@@ -354,9 +356,18 @@ class ReviewSubmissionTests(TestCase):
         # 2. Borrower queries reviews received
         self.client.force_authenticate(user=self.borrower)
 
-        # Before borrower reviews: authored check is 404, but ?view=received returns lender review
+        # Before borrower reviews: returns 200 with my_review=None + counterpart_review populated (FE-BUG-6004)
+        # and ?view=received continues returning the flat counterpart review
         not_authored = self.client.get(f"/api/v1/orders/{self.order.pk}/review/")
-        self.assertEqual(not_authored.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(not_authored.status_code, status.HTTP_200_OK)
+        self.assertIsNone(not_authored.data["my_review"])
+        self.assertEqual(
+            not_authored.data["counterpart_review"]["comment"],
+            "Great borrower! Handled item carefully.",
+        )
+        self.assertEqual(
+            not_authored.data["counterpart_review"]["target_role"], "borrower"
+        )
         received = self.client.get(
             f"/api/v1/orders/{self.order.pk}/review/?view=received"
         )
@@ -364,6 +375,20 @@ class ReviewSubmissionTests(TestCase):
         self.assertEqual(
             received.data["comment"], "Great borrower! Handled item carefully."
         )
+
+        # GET /reviews/?order_id={id} returns order reviews for participants and 403 for outsiders
+        by_order = self.client.get(f"/api/v1/reviews/?order_id={self.order.pk}")
+        self.assertEqual(by_order.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(by_order.data), 1)
+        self.assertEqual(
+            by_order.data[0]["comment"], "Great borrower! Handled item carefully."
+        )
+        self.client.force_authenticate(user=self.outsider)
+        self.assertEqual(
+            self.client.get(f"/api/v1/reviews/?order_id={self.order.pk}").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.client.force_authenticate(user=self.borrower)
 
         resp = self.client.get(
             f"/api/v1/reviews/?target_user={self.borrower.pk}&role=borrower"

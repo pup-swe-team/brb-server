@@ -14,7 +14,7 @@ from apps.users.permissions import IsIdentityVerified
 
 from .models import Listing, ListingCategory, PickupLocation
 from .permissions import IsActiveLender, IsAdminOrReadOnly, IsOwnerOrReadOnly
-from .selectors import search_listings
+from .selectors import annotate_listing_metrics, search_listings
 from .serializers import (
     ListingCategorySerializer,
     ListingCreateSerializer,
@@ -59,7 +59,7 @@ class ListingCollectionView(generics.ListCreateAPIView):
             self.request.query_params.get("mine") == "true"
             or self.request.query_params.get("lender") == "me"
         ):
-            return (
+            return annotate_listing_metrics(
                 Listing.objects.filter(lender=self.request.user)
                 .exclude(status__name="deleted")
                 .select_related("lender", "category", "pickup_location", "status")
@@ -93,7 +93,7 @@ class MyListingsView(generics.ListAPIView):
     pagination_class = None
 
     def get_queryset(self):
-        return (
+        return annotate_listing_metrics(
             Listing.objects.filter(lender=self.request.user)
             .exclude(status__name="deleted")
             .select_related("lender", "category", "pickup_location", "status")

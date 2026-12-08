@@ -73,7 +73,7 @@ class OrderReviewListCreateView(APIView):
 
 class OrderUserReviewDetailView(APIView):
     """
-    GET  /api/v1/orders/<int:order_id>/review/ — retrieve the current user's review for this order (CP-601).
+    GET  /api/v1/orders/<int:order_id>/review/ — retrieve both participants' reviews for this order (CP-601, FE-BUG-6004).
     POST /api/v1/orders/<int:order_id>/review/ — submit a review on a completed order (CP-601).
     """
 
@@ -93,25 +93,55 @@ class OrderUserReviewDetailView(APIView):
                 "Only participants of this order may view its reviews."
             )
         view_param = (request.query_params.get("view") or "").strip().lower()
+        order_reviews = list(get_order_reviews(order))
+
         if view_param == "received":
-            review = (
-                Review.objects.filter(
-                    order_id=order.pk,
-                    deleted_at__isnull=True,
-                )
-                .exclude(reviewer_id=request.user.pk)
-                .first()
+            review = next(
+                (r for r in order_reviews if r.reviewer_id != request.user.pk),
+                None,
             )
-        else:
-            review = Review.objects.filter(
-                order_id=order.pk,
-                reviewer_id=request.user.pk,
-                deleted_at__isnull=True,
-            ).first()
-        if review is None:
-            raise Http404("You have not reviewed this order yet.")
-        serializer = ReviewResponseSerializer(review, context={"request": request})
-        return Response(serializer.data, status=status.HTTP_200_OK)
+            if review is None:
+                raise Http404("No counterpart review found for this order yet.")
+            serializer = ReviewResponseSerializer(review, context={"request": request})
+            return Response(serializer.data, status=status.HTTP_200_OK)
+
+        serialized_list = ReviewResponseSerializer(
+            order_reviews,
+            many=True,
+            context={"request": request},
+        ).data
+        serialized_by_id = {item["id"]: item for item in serialized_list}
+
+        my_review = next(
+            (r for r in order_reviews if r.reviewer_id == request.user.pk),
+            None,
+        )
+        counterpart_review = next(
+            (r for r in order_reviews if r.reviewer_id != request.user.pk),
+            None,
+        )
+        my_data = serialized_by_id.get(my_review.pk) if my_review else None
+        counterpart_data = (
+            serialized_by_id.get(counterpart_review.pk) if counterpart_review else None
+        )
+
+        if my_data is not None:
+            return Response(
+                {
+                    **my_data,
+                    "my_review": my_data,
+                    "counterpart_review": counterpart_data,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        return Response(
+            {
+                "my_review": None,
+                "counterpart_review": counterpart_data,
+            },
+            status=status.HTTP_200_OK,
+        )
 
     def post(self, request: Request, order_id: int) -> Response:
         serializer = ReviewCreateSerializer(
@@ -139,6 +169,33 @@ class ReviewCreateView(APIView):
     permission_classes = (IsAuthenticated,)
 
     def get(self, request: Request) -> Response:
+        order_param = request.query_params.get("order_id") or request.query_params.get(
+            "order"
+        )
+        if order_param is not None and str(order_param).strip():
+            try:
+                resolved_order_id = int(str(order_param).strip())
+            except (ValueError, TypeError):
+                return Response([], status=status.HTTP_200_OK)
+            order = get_object_or_404(
+                Order.objects.select_related("listing", "listing__lender", "borrower"),
+                pk=resolved_order_id,
+            )
+            if not request.user.is_staff and request.user.pk not in (
+                order.borrower_id,
+                order.listing.lender_id,
+            ):
+                raise PermissionDenied(
+                    "Only participants of this order may view its reviews."
+                )
+            qs = get_order_reviews(order)
+            serializer = ReviewResponseSerializer(
+                qs,
+                many=True,
+                context={"request": request},
+            )
+            return Response(serializer.data, status=status.HTTP_200_OK)
+
         target_user_param = request.query_params.get(
             "target_user"
         ) or request.query_params.get("reviewee")

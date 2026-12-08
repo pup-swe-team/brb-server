@@ -221,12 +221,14 @@ class OverdueAndUnreturnedCaseTests(APITestCase):
         seven_days_overdue_order.refresh_from_db()
         two_days_overdue_order.refresh_from_db()
         self.borrower.refresh_from_db()
+        self.listing.refresh_from_db()
 
         self.assertEqual(seven_days_overdue_order.status.name, ORDER_STATUS_UNRETURNED)
         self.assertEqual(two_days_overdue_order.status.name, ORDER_STATUS_OVERDUE)
         self.assertEqual(
             self.borrower.account_status, User.AccountStatusChoices.SUSPENDED
         )
+        self.assertEqual(self.listing.status.name, "deactivated")
 
         case = UnreturnedCase.objects.get(order=seven_days_overdue_order)
         self.assertEqual(case.status.name, UNRETURNED_CASE_STATUS_OPEN)
@@ -541,3 +543,71 @@ class OverdueAndUnreturnedCaseTests(APITestCase):
         order.refresh_from_db()
         self.assertEqual(order.status.name, ORDER_STATUS_COMPLETED)
         self.assertFalse(BlockedDateRange.objects.filter(order=order).exists())
+
+    def test_be_bug_6001_unreturned_order_deactivates_listing_and_blocks_reactivation(
+        self,
+    ) -> None:
+        """BE-BUG-6001: Admin override to Unreturned disables listing and blocks reactivation until closed."""
+        today = timezone.localdate()
+        listing2 = Listing.objects.create(
+            lender=self.lender,
+            category=self.category,
+            pickup_location=self.location,
+            status=self.active_listing_status,
+            title="Digital Multimeter",
+            description="Clamp meter",
+            condition="good",
+            rate_per_day="75.00",
+            is_ownership_confirmed=True,
+        )
+        order = Order.objects.create(
+            listing=listing2,
+            borrower=self.borrower,
+            start_date=today,
+            end_date=today + timedelta(days=2),
+            status=self.active_status,
+        )
+
+        # Admin manually overrides order to Unreturned -> listing transitions to deactivated
+        self.client.force_authenticate(user=self.admin)
+        override_url = reverse("order-override-status", kwargs={"pk": order.pk})
+        res = self.client.post(
+            override_url,
+            {"new_status": ORDER_STATUS_UNRETURNED, "reason": "Item not returned."},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        listing2.refresh_from_db()
+        self.assertEqual(listing2.status.name, "deactivated")
+
+        # Lender cannot reactivate while unreturned order remains open
+        self.client.force_authenticate(user=self.lender)
+        reactivate_url = f"/api/v1/listings/{listing2.pk}/reactivate/"
+        blocked = self.client.post(reactivate_url)
+        self.assertEqual(blocked.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # After admin closes case as returned, lender can reactivate listing
+        case = UnreturnedCase.objects.get(order=order)
+        self.client.force_authenticate(user=self.admin)
+        close_res = self.client.post(
+            reverse("unreturned-case-close", kwargs={"pk": case.pk}),
+            {
+                "status": UNRETURNED_CASE_STATUS_RETURNED,
+                "resolution_notes": "Returned.",
+            },
+            format="json",
+        )
+        self.assertEqual(close_res.status_code, status.HTTP_200_OK)
+
+        self.client.force_authenticate(user=self.lender)
+        ok_reactivate = self.client.post(reactivate_url)
+        self.assertEqual(ok_reactivate.status_code, status.HTTP_200_OK)
+        listing2.refresh_from_db()
+        self.assertEqual(listing2.status.name, "active")
+
+    def test_be_bug_6002_api_responses_disable_stale_http_caching(self) -> None:
+        """BE-BUG-6002: Dynamic API endpoints return no-store headers so DB updates propagate immediately."""
+        self.client.force_authenticate(user=self.lender)
+        res = self.client.get("/api/v1/orders/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertIn("no-store", res.headers.get("Cache-Control", ""))

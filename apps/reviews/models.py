@@ -49,6 +49,12 @@ class Review(models.Model):
         db_table = "reviews"
         verbose_name = "Review"
         verbose_name_plural = "Reviews"
+        indexes = [
+            models.Index(
+                fields=["order", "deleted_at"],
+                name="idx_review_order_deleted",
+            ),
+        ]
         constraints = (
             models.UniqueConstraint(
                 fields=["order", "reviewer"],

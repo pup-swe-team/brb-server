@@ -54,6 +54,24 @@ class Order(models.Model):
         db_table = "orders"
         verbose_name = "Order"
         verbose_name_plural = "Orders"
+        indexes = [
+            models.Index(
+                fields=["status", "end_date"],
+                name="idx_order_status_end",
+            ),
+            models.Index(
+                fields=["borrower", "-created_at"],
+                name="idx_order_borrower_created",
+            ),
+            models.Index(
+                fields=["listing", "status"],
+                name="idx_order_listing_status",
+            ),
+            models.Index(
+                fields=["-created_at"],
+                name="idx_order_created_at",
+            ),
+        ]
 
     def save(self, *args, **kwargs) -> None:
         if self.completed_at is None and self.status_id is not None:

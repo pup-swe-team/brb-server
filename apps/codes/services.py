@@ -141,6 +141,36 @@ def expire_stale_auth_codes(
     return expired_ids
 
 
+def compute_lockout_until_from_attempts(
+    attempts: list[tuple[bool, datetime]],
+    *,
+    threshold: int,
+    lockout_delta: timedelta,
+    now: datetime,
+) -> datetime | None:
+    """Pure computation of active lockout expiry from ordered `(was_successful, attempted_at)` pairs."""
+    consecutive_failures = 0
+    locked_until: datetime | None = None
+
+    for was_successful, attempted_at in attempts:
+        if locked_until is not None and attempted_at >= locked_until:
+            locked_until = None
+            consecutive_failures = 0
+
+        if was_successful:
+            consecutive_failures = 0
+            locked_until = None
+        else:
+            consecutive_failures += 1
+            if consecutive_failures >= threshold:
+                locked_until = attempted_at + lockout_delta
+                consecutive_failures = 0
+
+    if locked_until is not None and locked_until > now:
+        return locked_until
+    return None
+
+
 def get_code_lockout_until(
     *,
     order: Order,
@@ -170,27 +200,12 @@ def get_code_lockout_until(
         .order_by("attempted_at", "pk")
         .values_list("was_successful", "attempted_at")
     )
-
-    consecutive_failures = 0
-    locked_until: datetime | None = None
-
-    for was_successful, attempted_at in attempts:
-        if locked_until is not None and attempted_at >= locked_until:
-            locked_until = None
-            consecutive_failures = 0
-
-        if was_successful:
-            consecutive_failures = 0
-            locked_until = None
-        else:
-            consecutive_failures += 1
-            if consecutive_failures >= threshold:
-                locked_until = attempted_at + lockout_delta
-                consecutive_failures = 0
-
-    if locked_until is not None and locked_until > now:
-        return locked_until
-    return None
+    return compute_lockout_until_from_attempts(
+        attempts,
+        threshold=threshold,
+        lockout_delta=lockout_delta,
+        now=now,
+    )
 
 
 def _enforce_not_locked_out(

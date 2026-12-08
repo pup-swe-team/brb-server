@@ -49,6 +49,33 @@ def get_listing_reviews(listing: Listing) -> QuerySet[Review]:
     )
 
 
+def annotate_listing_metrics(qs: QuerySet[Listing]) -> QuerySet[Listing]:
+    """Attach verification and product review annotations in a single query (BE-BUG-6002)."""
+    return qs.annotate(
+        lender_identity_verified=Exists(
+            IdentityDocument.objects.filter(
+                user_id=OuterRef("lender_id"),
+                status__name="approved",
+            )
+        ),
+        product_rating_avg=Avg(
+            "orders__reviews__rating",
+            filter=Q(
+                orders__reviews__deleted_at__isnull=True,
+                orders__reviews__reviewer=F("orders__borrower"),
+            ),
+        ),
+        product_review_count=Count(
+            "orders__reviews__id",
+            filter=Q(
+                orders__reviews__deleted_at__isnull=True,
+                orders__reviews__reviewer=F("orders__borrower"),
+            ),
+            distinct=True,
+        ),
+    )
+
+
 def search_listings(
     *,
     q: str | None = None,
@@ -72,7 +99,7 @@ def search_listings(
     - Excludes listings from revoked lenders
     - Excludes listings involved in active unreturned orders (FE-BUG-4008)
     """
-    qs = (
+    qs = annotate_listing_metrics(
         Listing.objects.filter(
             status__name="active",
             lender__account_status=User.AccountStatusChoices.ACTIVE,
@@ -89,29 +116,6 @@ def search_listings(
             "photos",
             "availability_windows",
             "orders__status",
-        )
-        .annotate(
-            lender_identity_verified=Exists(
-                IdentityDocument.objects.filter(
-                    user_id=OuterRef("lender_id"),
-                    status__name="approved",
-                )
-            ),
-            product_rating_avg=Avg(
-                "orders__reviews__rating",
-                filter=Q(
-                    orders__reviews__deleted_at__isnull=True,
-                    orders__reviews__reviewer=F("orders__borrower"),
-                ),
-            ),
-            product_review_count=Count(
-                "orders__reviews__id",
-                filter=Q(
-                    orders__reviews__deleted_at__isnull=True,
-                    orders__reviews__reviewer=F("orders__borrower"),
-                ),
-                distinct=True,
-            ),
         )
     )
 

@@ -87,6 +87,16 @@ class Listing(models.Model):
         db_table = "listings"
         verbose_name = "Listing"
         verbose_name_plural = "Listings"
+        indexes = [
+            models.Index(
+                fields=["status", "-created_at"],
+                name="idx_listing_status_created",
+            ),
+            models.Index(
+                fields=["lender", "-created_at"],
+                name="idx_listing_lender_created",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"{self.title} (by {self.lender.full_name})"

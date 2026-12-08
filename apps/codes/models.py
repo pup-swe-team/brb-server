@@ -61,6 +61,12 @@ class AuthCode(models.Model):
         db_table = "auth_codes"
         verbose_name = "Auth Code"
         verbose_name_plural = "Auth Codes"
+        indexes = [
+            models.Index(
+                fields=["order", "code_type", "auth_status", "-generated_at"],
+                name="idx_authcode_lookup",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"{self.code_type.name.capitalize()} Code for Order #{self.order_id} ({self.auth_status.name})"
@@ -88,6 +94,12 @@ class AuthCodeAttempt(models.Model):
         db_table = "auth_code_attempts"
         verbose_name = "Auth Code Attempt"
         verbose_name_plural = "Auth Code Attempts"
+        indexes = [
+            models.Index(
+                fields=["code", "attempted_by", "attempted_at"],
+                name="idx_authcode_attempt_lookup",
+            ),
+        ]
 
     def __str__(self) -> str:
         status_text = "Success" if self.was_successful else "Failed"

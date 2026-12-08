@@ -1,5 +1,6 @@
 """Business logic and services for the listings domain (CP-401, CP-402, CP-403)."""
 
+import logging
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -28,6 +29,8 @@ from .models import (
     ListingStatus,
     PickupLocation,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @transaction.atomic
@@ -108,6 +111,31 @@ def deactivate_listing(*, listing: Listing) -> Listing:
 
 
 @transaction.atomic
+def deactivate_listing_for_unreturned_order(*, listing_id: int, order_id: int) -> bool:
+    """
+    Reassign a listing to 'deactivated' when one of its orders transitions to
+    Unreturned/Unresolved (BE-BUG-6001, CP-506 / CP-402). Preserves deleted listings.
+    """
+    listing = (
+        Listing.objects.select_for_update().select_related("status").get(pk=listing_id)
+    )
+    if listing.status.name in (LISTING_STATUS_DEACTIVATED, LISTING_STATUS_DELETED):
+        return False
+
+    deactivated_status, _ = ListingStatus.objects.get_or_create(
+        name=LISTING_STATUS_DEACTIVATED
+    )
+    listing.status = deactivated_status
+    listing.save(update_fields=["status", "updated_at"])
+    logger.info(
+        "BE-BUG-6001: deactivated Listing #%d due to Unreturned Order #%d",
+        listing.pk,
+        order_id,
+    )
+    return True
+
+
+@transaction.atomic
 def reactivate_listing(*, listing: Listing) -> Listing:
     """Restore a deactivated listing back to 'active' status (CP-402)."""
     lender = User.objects.select_for_update().get(pk=listing.lender_id)
@@ -116,6 +144,10 @@ def reactivate_listing(*, listing: Listing) -> Listing:
     )
     if listing.status.name == LISTING_STATUS_DELETED:
         raise ValidationError("Cannot reactivate a deleted listing.")
+    if listing.orders.filter(status__name="unreturned").exists():
+        raise ValidationError(
+            "Cannot reactivate a listing while an associated order is Unreturned."
+        )
     if (
         lender.account_status != User.AccountStatusChoices.ACTIVE
         or lender.lender_status != User.LenderStatusChoices.ACTIVE

@@ -17,10 +17,13 @@ from .serializers import (
     serialize_notification_preferences,
 )
 from .services import (
+    clear_all_notifications,
+    delete_notification,
     get_user_channel_preferences,
     get_user_notification_preferences,
     mark_all_notifications_as_read,
     mark_notification_as_read,
+    mark_notification_as_unread,
     process_upcoming_due_date_notifications,
     update_user_notification_preferences,
 )
@@ -71,11 +74,16 @@ class NotificationListView(APIView):
         serializer = NotificationSerializer(queryset, many=True)
         return Response(
             {
-                "count": queryset.count(),
+                "count": len(serializer.data),
                 "unread_count": unread_count,
                 "results": serializer.data,
             }
         )
+
+    def delete(self, request: Request) -> Response:
+        """Allow DELETE /notifications/ to clear all notifications for request.user (FE-BUG-6003)."""
+        clear_all_notifications(user=request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class NotificationMarkReadView(APIView):
@@ -106,6 +114,115 @@ class NotificationMarkReadView(APIView):
                 "notification": serializer.data,
                 "unread_count": unread_count,
             },
+            status=status.HTTP_200_OK,
+        )
+
+
+class NotificationMarkUnreadView(APIView):
+    """
+    Mark a specific notification as unread (FE-BUG-6003).
+    """
+
+    permission_classes = (IsAuthenticated,)
+
+    def post(self, request: Request, notification_id: int) -> Response:
+        try:
+            notif = mark_notification_as_unread(
+                notification_id=notification_id,
+                user=request.user,
+            )
+        except ObjectDoesNotExist:
+            return Response(
+                {"detail": "Notification not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        unread_count = Notification.objects.filter(
+            user=request.user, is_read=False
+        ).count()
+        serializer = NotificationSerializer(notif)
+        return Response(
+            {
+                "notification": serializer.data,
+                "unread_count": unread_count,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class NotificationDetailView(APIView):
+    """
+    Update (mark read/unread) or delete a single notification owned by request.user (FE-BUG-6003).
+    """
+
+    permission_classes = (IsAuthenticated,)
+
+    def patch(self, request: Request, notification_id: int) -> Response:
+        raw_is_read = request.data.get("is_read", request.data.get("read"))
+        if isinstance(raw_is_read, bool):
+            want_read = raw_is_read
+        elif isinstance(raw_is_read, str):
+            want_read = raw_is_read.strip().lower() in ("true", "1")
+        else:
+            return Response(
+                {"detail": "Boolean 'is_read' (or 'read') is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            notif = (
+                mark_notification_as_read(
+                    notification_id=notification_id, user=request.user
+                )
+                if want_read
+                else mark_notification_as_unread(
+                    notification_id=notification_id, user=request.user
+                )
+            )
+        except ObjectDoesNotExist:
+            return Response(
+                {"detail": "Notification not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        unread_count = Notification.objects.filter(
+            user=request.user, is_read=False
+        ).count()
+        serializer = NotificationSerializer(notif)
+        return Response(
+            {
+                "notification": serializer.data,
+                "unread_count": unread_count,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    def delete(self, request: Request, notification_id: int) -> Response:
+        try:
+            delete_notification(notification_id=notification_id, user=request.user)
+        except ObjectDoesNotExist:
+            return Response(
+                {"detail": "Notification not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class NotificationClearAllView(APIView):
+    """
+    Clear all notifications for the authenticated user (FE-BUG-6003).
+    """
+
+    permission_classes = (IsAuthenticated,)
+
+    def delete(self, request: Request) -> Response:
+        clear_all_notifications(user=request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def post(self, request: Request) -> Response:
+        deleted = clear_all_notifications(user=request.user)
+        return Response(
+            {"deleted": deleted, "unread_count": 0},
             status=status.HTTP_200_OK,
         )
 

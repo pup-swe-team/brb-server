@@ -18,7 +18,11 @@ from apps.core.constants import (
 )
 from apps.core.selectors import get_int_config
 from apps.listings.models import AvailabilityWindow, BlockedDateRange, Listing
-from apps.listings.services import block_dates_for_order, release_dates_for_order
+from apps.listings.services import (
+    block_dates_for_order,
+    deactivate_listing_for_unreturned_order,
+    release_dates_for_order,
+)
 from apps.notifications.constants import (
     NOTIFICATION_TYPE_OVERDUE_STATUS,
     NOTIFICATION_TYPE_REPORT_UPDATES,
@@ -405,6 +409,11 @@ def _transition_order_to_unreturned(order: Order) -> tuple[Order, UnreturnedCase
         defaults={"status": open_case_status},
     )
 
+    deactivate_listing_for_unreturned_order(
+        listing_id=order.listing_id,
+        order_id=order.pk,
+    )
+
     _notify_both_parties(order, NOTIFICATION_TYPE_UNRETURNED_STATUS)
     logger.info(
         "CP-506: marked Order #%d as Unreturned, suspended Borrower #%d, opened UnreturnedCase #%d",
@@ -699,6 +708,11 @@ def close_unreturned_case(
             if borrower.account_status == User.AccountStatusChoices.SUSPENDED:
                 borrower.account_status = User.AccountStatusChoices.ACTIVE
                 borrower.save(update_fields=["account_status", "updated_at"])
+    elif normalized_status == UNRETURNED_CASE_STATUS_UNRESOLVED:
+        deactivate_listing_for_unreturned_order(
+            listing_id=order.listing_id,
+            order_id=order.pk,
+        )
 
     _notify_both_parties(case.order, NOTIFICATION_TYPE_REPORT_UPDATES)
     logger.info(
@@ -829,6 +843,10 @@ def sync_moderated_unreturned_cases() -> int:
             normalized_status=target_status,
             reason=latest_override.reason if latest_override else "",
         )
+        deactivate_listing_for_unreturned_order(
+            listing_id=order.listing_id,
+            order_id=order.pk,
+        )
         created_count += 1
     return created_count
 
@@ -893,6 +911,12 @@ def override_order_status(
         normalized_status=normalized_status,
         reason=cleaned_reason,
     )
+
+    if target_order_status_name == ORDER_STATUS_UNRETURNED:
+        deactivate_listing_for_unreturned_order(
+            listing_id=order.listing_id,
+            order_id=order.pk,
+        )
 
     if normalized_status in CALENDAR_BLOCKING_ORDER_STATUSES:
         block_dates_for_order(order)

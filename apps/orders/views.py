@@ -66,7 +66,14 @@ class BorrowRequestView(APIView):
                 "borrower",
                 "status",
             )
-            .prefetch_related("disputes__evidences")
+            .prefetch_related(
+                "disputes__evidences",
+                "reviews__reviewer",
+                "reviews__order__listing__lender",
+                "reviews__order__borrower",
+                "auth_codes__code_type",
+                "auth_codes__auth_status",
+            )
             .order_by("-created_at")
         )
         if role in ("borrower",):
@@ -128,7 +135,14 @@ class OrderDetailView(APIView):
                 "listing__lender",
                 "borrower",
                 "status",
-            ).prefetch_related("disputes__evidences"),
+            ).prefetch_related(
+                "disputes__evidences",
+                "reviews__reviewer",
+                "reviews__order__listing__lender",
+                "reviews__order__borrower",
+                "auth_codes__code_type",
+                "auth_codes__auth_status",
+            ),
             pk=pk,
         )
         if request.user.pk not in (order.borrower_id, order.listing.lender_id):

@@ -46,6 +46,16 @@ class Notification(models.Model):
         db_table = "notifications"
         verbose_name = "Notification"
         verbose_name_plural = "Notifications"
+        indexes = [
+            models.Index(
+                fields=["user", "is_read", "-created_at"],
+                name="idx_notif_user_read_created",
+            ),
+            models.Index(
+                fields=["user", "-created_at"],
+                name="idx_notif_user_created",
+            ),
+        ]
 
     def __str__(self) -> str:
         read_status = "Read" if self.is_read else "Unread"

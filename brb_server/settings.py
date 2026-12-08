@@ -41,6 +41,19 @@ ALLOWED_HOSTS = [
 # treats CSRF origins as mismatched behind the proxy.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
+IS_DEPLOYED_PROD = not DEBUG and "test" not in sys.argv
+SESSION_COOKIE_SECURE = IS_DEPLOYED_PROD
+CSRF_COOKIE_SECURE = IS_DEPLOYED_PROD
+SECURE_SSL_REDIRECT = (
+    IS_DEPLOYED_PROD and os.getenv("SECURE_SSL_REDIRECT", "True").lower() == "true"
+)
+# Keep Render's plain-HTTP internal liveness probe unredirected.
+SECURE_REDIRECT_EXEMPT = [r"^healthz/$"]
+SECURE_HSTS_SECONDS = 31536000 if IS_DEPLOYED_PROD else 0
+SECURE_HSTS_INCLUDE_SUBDOMAINS = False
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = "same-origin"
+
 # Required for POSTs from the Admin/portal behind the proxy (Django rejects
 # CSRF for any origin not listed here once DEBUG=False). Comma-separated like
 # CORS_ALLOWED_ORIGINS, e.g. "https://brb-server-xxxx.onrender.com".
@@ -93,6 +106,7 @@ MIDDLEWARE = [
     # CORS must sit above CommonMiddleware so it can attach headers to every
     # response, including the ones CommonMiddleware generates itself (D-20).
     "corsheaders.middleware.CorsMiddleware",
+    "apps.core.middleware.ApiNoCacheMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -249,7 +263,7 @@ SIMPLE_JWT = {
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": True,
     "ALGORITHM": "HS256",
-    "SIGNING_KEY": os.getenv("JWT_SECRET", SECRET_KEY),
+    "SIGNING_KEY": os.getenv("JWT_SECRET") or SECRET_KEY,
     "AUTH_HEADER_TYPES": ("Bearer",),
     "USER_ID_FIELD": "id",
     "USER_ID_CLAIM": "user_id",

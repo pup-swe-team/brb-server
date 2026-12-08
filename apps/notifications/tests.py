@@ -994,3 +994,60 @@ class EmailNotificationGatingCP802Tests(TestCase):
                 for line in sup_logs.output
             )
         )
+
+    def test_fe_bug_6003_unread_delete_and_clear_all_notifications(self) -> None:
+        """FE-BUG-6003: Mark unread, PATCH, DELETE single notification, and clear all scoped to owner."""
+        n1 = create_notification(
+            user=self.lender,
+            event_name=NOTIFICATION_TYPE_NEW_REQUEST,
+            reference_id="1001",
+        )
+        n2 = create_notification(
+            user=self.lender,
+            event_name=NOTIFICATION_TYPE_ACCEPTANCE,
+            reference_id="1002",
+        )
+        other_notif = create_notification(
+            user=self.borrower,
+            event_name=NOTIFICATION_TYPE_NEW_REQUEST,
+            reference_id="1003",
+        )
+        mark_notification_as_read(notification_id=n1.pk, user=self.lender)
+
+        client = APIClient()
+        client.force_authenticate(user=self.lender)
+
+        # POST /notifications/<id>/unread/
+        unread_res = client.post(f"/api/v1/notifications/{n1.pk}/unread/")
+        self.assertEqual(unread_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(unread_res.data["notification"]["is_read"])
+        self.assertEqual(unread_res.data["unread_count"], 2)
+
+        # PATCH /notifications/<id>/ fallback
+        patch_read = client.patch(
+            f"/api/v1/notifications/{n1.pk}/", {"is_read": True}, format="json"
+        )
+        self.assertEqual(patch_read.status_code, status.HTTP_200_OK)
+        self.assertTrue(patch_read.data["notification"]["is_read"])
+        self.assertEqual(patch_read.data["unread_count"], 1)
+
+        # IDOR protection: cannot unread or delete another user's notification
+        self.assertEqual(
+            client.post(f"/api/v1/notifications/{other_notif.pk}/unread/").status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+        self.assertEqual(
+            client.delete(f"/api/v1/notifications/{other_notif.pk}/").status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        # DELETE /notifications/<id>/
+        del_res = client.delete(f"/api/v1/notifications/{n2.pk}/")
+        self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(Notification.objects.filter(pk=n2.pk).exists())
+
+        # DELETE /notifications/clear-all/ only clears caller's notifications
+        clear_res = client.delete("/api/v1/notifications/clear-all/")
+        self.assertEqual(clear_res.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(Notification.objects.filter(user=self.lender).count(), 0)
+        self.assertTrue(Notification.objects.filter(pk=other_notif.pk).exists())

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from django.utils import timezone
 from rest_framework import serializers
 
@@ -56,6 +58,85 @@ class CancelOrderSerializer(serializers.Serializer):
     reason = serializers.CharField(trim_whitespace=True, allow_blank=False)
 
 
+class _OrderDetailListSerializer(serializers.ListSerializer):
+    """Batch-load auth code attempt lockout histories across order pages (BE-BUG-6002)."""
+
+    def to_representation(self, data):
+        orders = list(data)
+        if not orders:
+            return []
+
+        request = self.child.context.get("request")
+        user = getattr(request, "user", None)
+        if user and user.is_authenticated:
+            eligible_ids = [
+                o.pk
+                for o in orders
+                if getattr(o.status, "name", "") in ("confirmed", "active")
+            ]
+            if eligible_ids:
+                from apps.codes.models import AuthCodeAttempt
+                from apps.codes.services import (
+                    auth_code_lockout_minutes,
+                    auth_code_lockout_threshold,
+                    compute_lockout_until_from_attempts,
+                )
+
+                now = timezone.now()
+                threshold = auth_code_lockout_threshold()
+                lockout_delta = timedelta(minutes=auth_code_lockout_minutes())
+                rows = (
+                    AuthCodeAttempt.objects.filter(
+                        code__order_id__in=eligible_ids,
+                        attempted_by_id=user.pk,
+                    )
+                    .order_by("attempted_at", "pk")
+                    .values_list(
+                        "code__order_id",
+                        "code__code_type__name",
+                        "was_successful",
+                        "attempted_at",
+                    )
+                )
+                grouped: dict[tuple[int, str], list[tuple[bool, object]]] = {}
+                for order_id, code_type_name, was_successful, attempted_at in rows:
+                    grouped.setdefault((order_id, code_type_name), []).append(
+                        (was_successful, attempted_at)
+                    )
+
+                lockout_map: dict[int, dict] = {}
+                for order in orders:
+                    status_name = getattr(order.status, "name", "")
+                    if status_name not in ("confirmed", "active"):
+                        continue
+                    code_type = "handover" if status_name == "confirmed" else "return"
+                    attempts = grouped.get((order.pk, code_type), [])
+                    locked_until = (
+                        compute_lockout_until_from_attempts(
+                            attempts,
+                            threshold=threshold,
+                            lockout_delta=lockout_delta,
+                            now=now,
+                        )
+                        if attempts
+                        else None
+                    )
+                    lockout_map[order.pk] = {
+                        "is_locked_out": locked_until is not None,
+                        "locked_until": locked_until.isoformat()
+                        if locked_until
+                        else None,
+                        "remaining_lockout_seconds": max(
+                            0, int((locked_until - now).total_seconds())
+                        )
+                        if locked_until
+                        else 0,
+                    }
+                self.child.context["_lockout_info_map"] = lockout_map
+
+        return [self.child.to_representation(order) for order in orders]
+
+
 class OrderDetailSerializer(BorrowRequestResultSerializer):
     listing_title = serializers.CharField(source="listing.title", read_only=True)
     pickup_location = serializers.SerializerMethodField()
@@ -80,6 +161,7 @@ class OrderDetailSerializer(BorrowRequestResultSerializer):
 
     class Meta:
         model = Order
+        list_serializer_class = _OrderDetailListSerializer
         fields = [
             "id",
             "listing_id",
@@ -150,6 +232,10 @@ class OrderDetailSerializer(BorrowRequestResultSerializer):
         if not request or not request.user or not request.user.is_authenticated:
             return {}
         if not hasattr(obj, "_cached_lockout_info"):
+            lockout_map = self.context.get("_lockout_info_map")
+            if lockout_map is not None and obj.pk in lockout_map:
+                obj._cached_lockout_info = lockout_map[obj.pk]
+                return obj._cached_lockout_info
             status_name = getattr(obj.status, "name", "")
             if status_name not in ("confirmed", "active"):
                 obj._cached_lockout_info = {
@@ -186,39 +272,45 @@ class OrderDetailSerializer(BorrowRequestResultSerializer):
     def get_remaining_lockout_seconds(self, obj) -> int:
         return self._get_lockout_info(obj).get("remaining_lockout_seconds", 0)
 
-    def get_handover_code_expires_at(self, obj) -> str | None:
-        if getattr(obj.status, "name", "") != "confirmed":
-            return None
+    def _get_active_code_expires_at(self, obj, code_type_name: str) -> str | None:
+        now = timezone.now()
+        prefetched = getattr(obj, "_prefetched_objects_cache", {}).get("auth_codes")
+        if prefetched is not None:
+            matching = [
+                c
+                for c in prefetched
+                if getattr(c.code_type, "name", "") == code_type_name
+                and getattr(c.auth_status, "name", "") == "active"
+                and c.expires_at > now
+            ]
+            if not matching:
+                return None
+            latest = max(matching, key=lambda c: c.generated_at)
+            return latest.expires_at.isoformat()
+
         from apps.codes.models import AuthCode
 
         code = (
             AuthCode.objects.filter(
                 order=obj,
-                code_type__name="handover",
+                code_type__name=code_type_name,
                 auth_status__name="active",
-                expires_at__gt=timezone.now(),
+                expires_at__gt=now,
             )
             .order_by("-generated_at")
             .first()
         )
         return code.expires_at.isoformat() if code else None
+
+    def get_handover_code_expires_at(self, obj) -> str | None:
+        if getattr(obj.status, "name", "") != "confirmed":
+            return None
+        return self._get_active_code_expires_at(obj, "handover")
 
     def get_return_code_expires_at(self, obj) -> str | None:
         if getattr(obj.status, "name", "") not in ("active", "overdue"):
             return None
-        from apps.codes.models import AuthCode
-
-        code = (
-            AuthCode.objects.filter(
-                order=obj,
-                code_type__name="return",
-                auth_status__name="active",
-                expires_at__gt=timezone.now(),
-            )
-            .order_by("-generated_at")
-            .first()
-        )
-        return code.expires_at.isoformat() if code else None
+        return self._get_active_code_expires_at(obj, "return")
 
     def get_pickup_location(self, obj) -> str:
         if obj.listing and obj.listing.pickup_location:
@@ -230,6 +322,29 @@ class OrderDetailSerializer(BorrowRequestResultSerializer):
             return float(obj.listing.rate_per_day)
         return 0.0
 
+    def _get_order_reviews(self, obj) -> list:
+        if not hasattr(obj, "_cached_all_reviews"):
+            prefetched = getattr(obj, "_prefetched_objects_cache", {}).get("reviews")
+            if prefetched is not None:
+                obj._cached_all_reviews = sorted(
+                    prefetched, key=lambda r: r.created_at, reverse=True
+                )
+            else:
+                from apps.reviews.models import Review
+
+                obj._cached_all_reviews = list(
+                    Review.objects.filter(order_id=obj.pk)
+                    .select_related(
+                        "reviewer",
+                        "order",
+                        "order__listing",
+                        "order__listing__lender",
+                        "order__borrower",
+                    )
+                    .order_by("-created_at")
+                )
+        return obj._cached_all_reviews
+
     def get_has_reviewed(self, obj) -> bool:
         if getattr(obj.status, "name", "") not in ("completed", "returned"):
             return False
@@ -237,9 +352,7 @@ class OrderDetailSerializer(BorrowRequestResultSerializer):
         user = getattr(request, "user", None)
         if not user or not user.is_authenticated:
             return False
-        from apps.reviews.models import Review
-
-        return Review.objects.filter(order_id=obj.pk, reviewer_id=user.pk).exists()
+        return any(r.reviewer_id == user.pk for r in self._get_order_reviews(obj))
 
     def get_can_review(self, obj) -> bool:
         if getattr(obj.status, "name", "") != "completed":
@@ -248,17 +361,31 @@ class OrderDetailSerializer(BorrowRequestResultSerializer):
         user = getattr(request, "user", None)
         if not user or not user.is_authenticated:
             return False
-        from apps.reviews.services import can_user_review_order
+        if user.pk not in (obj.borrower_id, obj.listing.lender_id):
+            return False
+        if not hasattr(self, "_cached_review_window_days"):
+            from apps.reviews.services import review_window_days
 
-        return can_user_review_order(order=obj, user=user)
+            self._cached_review_window_days = review_window_days()
+        completion_time = obj.completed_at or obj.updated_at
+        if completion_time is not None:
+            deadline = completion_time + timedelta(days=self._cached_review_window_days)
+            if timezone.now() > deadline:
+                return False
+        return not any(r.reviewer_id == user.pk for r in self._get_order_reviews(obj))
 
     def get_review_deadline(self, obj) -> str | None:
         if getattr(obj.status, "name", "") != "completed":
             return None
-        from apps.reviews.services import get_order_review_deadline
+        if not hasattr(self, "_cached_review_window_days"):
+            from apps.reviews.services import review_window_days
 
-        deadline = get_order_review_deadline(obj)
-        return deadline.isoformat() if deadline else None
+            self._cached_review_window_days = review_window_days()
+        completion_time = obj.completed_at or obj.updated_at
+        if completion_time is None:
+            return None
+        deadline = completion_time + timedelta(days=self._cached_review_window_days)
+        return deadline.isoformat()
 
     def get_review(self, obj) -> dict | None:
         if getattr(obj.status, "name", "") not in ("completed", "returned"):
@@ -269,29 +396,37 @@ class OrderDetailSerializer(BorrowRequestResultSerializer):
             if not user or not user.is_authenticated:
                 obj._cached_counterpart_review = None
                 return None
-            from apps.reviews.models import Review
-            from apps.reviews.serializers import ReviewResponseSerializer
+            counterpart = next(
+                (
+                    r
+                    for r in self._get_order_reviews(obj)
+                    if r.deleted_at is None and r.reviewer_id != user.pk
+                ),
+                None,
+            )
+            if counterpart is None:
+                obj._cached_counterpart_review = None
+            else:
+                from apps.reviews.serializers import ReviewResponseSerializer
 
-            r = (
-                Review.objects.filter(order_id=obj.pk, deleted_at__isnull=True)
-                .exclude(reviewer_id=user.pk)
-                .select_related(
-                    "reviewer",
-                    "order",
-                    "order__listing",
-                    "order__listing__lender",
-                    "order__borrower",
-                )
-                .first()
-            )
-            obj._cached_counterpart_review = (
-                ReviewResponseSerializer(r, context=self.context).data if r else None
-            )
+                obj._cached_counterpart_review = ReviewResponseSerializer(
+                    counterpart, context=self.context
+                ).data
         return obj._cached_counterpart_review
 
     def get_reviews(self, obj) -> list[dict]:
-        r = self.get_review(obj)
-        return [r] if r else []
+        if getattr(obj.status, "name", "") not in ("completed", "returned"):
+            return []
+        active_reviews = [
+            r for r in self._get_order_reviews(obj) if r.deleted_at is None
+        ]
+        if not active_reviews:
+            return []
+        from apps.reviews.serializers import ReviewResponseSerializer
+
+        return ReviewResponseSerializer(
+            active_reviews, many=True, context=self.context
+        ).data
 
 
 class UnreturnedCaseSummarySerializer(serializers.ModelSerializer):
@@ -470,6 +605,7 @@ class OrderStatusOverrideResultSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Order
+        list_serializer_class = _OrderDetailListSerializer
         fields = [
             "id",
             "listing_id",

@@ -7,7 +7,7 @@ from typing import Any
 from rest_framework import serializers
 
 from apps.reports.models import ReviewReport
-from apps.users.models import User
+from apps.users.models import IdentityDocument, User
 
 from .models import Review
 from .selectors import get_user_rating_stats
@@ -24,6 +24,9 @@ class ReviewUserSummarySerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_is_verified(self, obj: User) -> bool:
+        verified_ids = self.context.get("_verified_user_ids")
+        if verified_ids is not None:
+            return obj.pk in verified_ids
         return obj.has_verified_identity()
 
 
@@ -52,6 +55,45 @@ class ReviewCreateSerializer(serializers.Serializer):
         return attrs
 
 
+class _ReviewResponseListSerializer(serializers.ListSerializer):
+    """Preload verification, report-eligibility, and reviewee rating stats in bulk (BE-BUG-6002)."""
+
+    def to_representation(self, data):
+        items = list(data)
+        if not items:
+            return []
+
+        reviewer_ids = {r.reviewer_id for r in items if r.reviewer_id}
+        review_ids = [r.pk for r in items if r.pk]
+
+        verified_ids = (
+            set(
+                IdentityDocument.objects.filter(
+                    user_id__in=reviewer_ids,
+                    status__name="approved",
+                ).values_list("user_id", flat=True)
+            )
+            if reviewer_ids
+            else set()
+        )
+
+        request = self.child.context.get("request")
+        user = getattr(request, "user", None)
+        reported_ids: set[int] = set()
+        if user and user.is_authenticated and review_ids:
+            reported_ids = set(
+                ReviewReport.objects.filter(
+                    reporter_id=user.pk,
+                    target_review_id__in=review_ids,
+                ).values_list("target_review_id", flat=True)
+            )
+
+        self.child.context["_verified_user_ids"] = verified_ids
+        self.child.context["_reported_review_ids"] = reported_ids
+        self.child.context.setdefault("_reviewee_stats_map", {})
+        return [self.child.to_representation(item) for item in items]
+
+
 class ReviewResponseSerializer(serializers.ModelSerializer):
     """Output serializer for a review including updated reviewee rating stats and report action link."""
 
@@ -74,6 +116,7 @@ class ReviewResponseSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Review
+        list_serializer_class = _ReviewResponseListSerializer
         fields = [
             "id",
             "order_id",
@@ -101,7 +144,15 @@ class ReviewResponseSerializer(serializers.ModelSerializer):
 
     def _get_reviewee_stats(self, obj: Review) -> dict:
         if not hasattr(obj, "_reviewee_stats"):
-            obj._reviewee_stats = get_user_rating_stats(obj.reviewee_id)
+            stats_map = self.context.get("_reviewee_stats_map")
+            reviewee_id = obj.reviewee_id
+            if stats_map is not None and reviewee_id in stats_map:
+                obj._reviewee_stats = stats_map[reviewee_id]
+            else:
+                stats = get_user_rating_stats(reviewee_id)
+                if stats_map is not None:
+                    stats_map[reviewee_id] = stats
+                obj._reviewee_stats = stats
         return obj._reviewee_stats
 
     def get_order(self, obj: Review) -> dict[str, Any]:
@@ -139,6 +190,9 @@ class ReviewResponseSerializer(serializers.ModelSerializer):
             return False
         if user.pk == obj.reviewer_id:
             return False
+        reported_ids = self.context.get("_reported_review_ids")
+        if reported_ids is not None:
+            return obj.pk not in reported_ids
         return not ReviewReport.objects.filter(
             reporter_id=user.pk,
             target_review_id=obj.pk,
