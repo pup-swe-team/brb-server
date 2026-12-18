@@ -5,7 +5,7 @@ from django.shortcuts import get_object_or_404
 from django.utils.encoding import force_str
 from django.utils.http import urlsafe_base64_decode
 from rest_framework import generics, permissions, status
-from rest_framework.authentication import SessionAuthentication
+from rest_framework.authentication import BaseAuthentication, SessionAuthentication
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -540,12 +540,27 @@ class DeactivateAccountView(APIView):
         )
 
 
+class _RefreshHeaderAuthenticator(BaseAuthentication):
+    """Ignore stale Bearer headers on token refresh while keeping 401 responses."""
+
+    def authenticate(self, request: Request):
+        return None
+
+    def authenticate_header(self, request: Request) -> str:
+        return 'Bearer realm="api"'
+
+
 class RefreshView(APIView):
     """
     Swap a refresh token for a new access token (CP-103).
     POST /api/v1/auth/token/refresh/
+
+    Ignore any stale or expired `Authorization: Bearer ...` header while still
+    preserving DRF's WWW-Authenticate header so invalid refresh tokens return
+    HTTP 401 rather than 403.
     """
 
+    authentication_classes = (_RefreshHeaderAuthenticator,)
     permission_classes = (permissions.AllowAny,)
 
     def post(self, request: Request) -> Response:

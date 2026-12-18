@@ -1263,6 +1263,19 @@ class TokenLifecycleTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn("access", response.data)
 
+    def test_refresh_ignores_expired_authorization_header(self) -> None:
+        """A stale/expired Bearer header must not block a valid refresh request."""
+        response = self.client.post(
+            self.refresh_url,
+            {"refresh": self.refresh},
+            format="json",
+            HTTP_AUTHORIZATION="Bearer invalid.expired.token",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("access", response.data)
+        self.assertIn("refresh", response.data)
+
     def test_refresh_rotates_the_refresh_token(self) -> None:
         """ROTATE_REFRESH_TOKENS is on, so a new refresh token comes back."""
         response = self.refresh_tokens()
